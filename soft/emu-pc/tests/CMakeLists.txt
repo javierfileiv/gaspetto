@@ -68,3 +68,6 @@ target_link_libraries(
 )
 
 add_test(NAME utest_box COMMAND utest_box)
+
+target_sources(utest_car PRIVATE gcar/test_early_paths.cpp)
+target_sources(utest_box PRIVATE gbox/test_early_paths.cpp)

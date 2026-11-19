@@ -58,6 +58,16 @@ void Fixture::expect_turn_right(float delta_yaw, float speed, uint32_t timeout_m
     EXPECT_CALL(_mock_movementController, startTurningBy(delta_yaw, speed, timeout_ms));
 }
 
+void Fixture::expect_turn_in_place(float final_yaw, float speed, uint32_t timeout_ms)
+{
+    EXPECT_CALL(_mock_movementController, startTurningInPlace(final_yaw, speed, timeout_ms));
+}
+
+void Fixture::expect_turn_by(float delta_yaw, float speed, uint32_t timeout_ms)
+{
+    EXPECT_CALL(_mock_movementController, startTurningBy(delta_yaw, speed, timeout_ms));
+}
+
 void Fixture::expect_stop_both_motors()
 {
     EXPECT_CALL(_mock_movementController, stopBothMotors());
