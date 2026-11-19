@@ -61,3 +61,10 @@ TEST(EarlyGBoxTest, HealthCheckPassesOnTheHost)
 
     EXPECT_TRUE(rig.box.runHealthCheck());
 }
+
+TEST(EarlyGBoxTest, ProgramDoneAnimationRunsToTheEnd)
+{
+    EarlyBoxRig rig;
+
+    rig.box.runProgramDoneAnimation();
+}
