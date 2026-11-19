@@ -239,3 +239,45 @@ TEST(EarlyImuTest, ZeroYawResetsTheAngle)
 
     EXPECT_FLOAT_EQ(imu.yaw(), 0.0f);
 }
+
+TEST_F(EarlyRadioTest, ProgramDoneReachesItsHandlerEarly)
+{
+    static int calls = 0;
+    calls = 0;
+
+    controller.setProgramDoneHandler([]() { ++calls; });
+
+    uint8_t packet[32] = {};
+    packet[0] = static_cast<uint8_t>(PacketTag::ProgramDone);
+
+    expectPacket(packet, sizeof(packet));
+
+    controller.processRadio();
+
+    EXPECT_EQ(calls, 1);
+    EXPECT_TRUE(appQueue.IsEmpty());
+}
+
+TEST_F(Fixture, ProgramDoneCallbackFiresWhenTheQueueDrainsEarly)
+{
+    static int calls = 0;
+    calls = 0;
+
+    gaspettoCar.setProgramDoneCallback([]() { ++calls; });
+
+    gaspettoCar.postEvent(forwardEvent);
+    set_exit_low_power_mode();
+
+    expect_process_radio_no_event();
+    expect_update_movement();
+    expect_move_forward(INITIAL_MOTOR_SPEED, MOTOR_TIMEOUT_MS);
+    expect_target_not_reached();
+    gaspettoCar.work();
+
+    expect_process_radio_no_event();
+    expect_update_movement();
+    expect_target_reached();
+    gaspettoCar.work();
+
+    EXPECT_EQ(calls, 1);
+}
