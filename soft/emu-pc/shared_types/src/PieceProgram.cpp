@@ -17,49 +17,55 @@ CommandId pieceToCommand(BoxPieceId piece)
         return CommandId::MOTOR_TURN_RIGHT;
     case BoxPieceId::TURN_LEFT:
         return CommandId::MOTOR_TURN_LEFT;
+    case BoxPieceId::LOOP_CALL:
+        return CommandId::LOOP_CALL;
     default:
         return CommandId::NONE;
     }
 }
 
-bool appendCommand(CommandPacket &packet, CommandId command)
+bool isKnownPiece(BoxPieceId piece)
 {
-    if (packet.count >= BOX_MAX_PAYLOAD_COMMANDS) {
+    switch (piece) {
+    case BoxPieceId::EMPTY:
+    case BoxPieceId::FORWARD:
+    case BoxPieceId::BACKWARD:
+    case BoxPieceId::TURN_RIGHT:
+    case BoxPieceId::TURN_LEFT:
+    case BoxPieceId::LOOP_CALL:
+        return true;
+    default:
+        return false;
+    }
+}
+
+/* The caller already rejected EMPTY and unknown pieces */
+bool appendMainPiece(ProgramPacket &packet, BoxPieceId piece)
+{
+    if (packet.mainCount >= BOX_MAIN_SLOTS) {
         return false;
     }
 
-    packet.commands[packet.count] = static_cast<uint8_t>(command);
-    ++packet.count;
+    packet.main[packet.mainCount] = static_cast<uint8_t>(pieceToCommand(piece));
+    ++packet.mainCount;
     return true;
-}
-
-/* An EMPTY piece contributes nothing but keeps the board buildable, any
- * other piece without a command (LOOP_CALL outside a main slot) does not */
-bool appendPieceCommand(CommandPacket &packet, BoxPieceId piece)
-{
-    const CommandId command = pieceToCommand(piece);
-
-    if (command == CommandId::NONE) {
-        return piece == BoxPieceId::EMPTY;
-    }
-
-    return appendCommand(packet, command);
 }
 
 } /* namespace */
 
-bool buildProgramFromPieces(const BoxBoardPieces &boardPieces, CommandPacket &packet, bool &isEmpty)
+bool buildProgramFromPieces(const BoxBoardPieces &boardPieces, ProgramPacket &packet, bool &isEmpty)
 {
     BoxPieceId loopPieces[BOX_LOOP_SLOTS] = {};
+    bool needsLoop = false;
+    size_t executed = 0;
 
-    packet.count = 0;
-    for (size_t index = 0; index < BOX_MAX_PAYLOAD_COMMANDS; ++index) {
-        packet.commands[index] = static_cast<uint8_t>(CommandId::NONE);
-    }
+    packet = ProgramPacket{};
 
+    /* Validate the loop zone even when no marker replays it: an INVALID piece
+     * anywhere on the board is a scan error, not a silent no-op */
     for (size_t slot = 0; slot < BOX_LOOP_SLOTS; ++slot) {
         loopPieces[slot] = boardPieces[BOX_MAIN_SLOTS + slot];
-        if (loopPieces[slot] == BoxPieceId::INVALID) {
+        if (!isKnownPiece(loopPieces[slot])) {
             isEmpty = false;
             return false;
         }
@@ -75,38 +81,45 @@ bool buildProgramFromPieces(const BoxBoardPieces &boardPieces, CommandPacket &pa
             break;
         }
 
-        if (piece == BoxPieceId::INVALID) {
+        if (!isKnownPiece(piece)) {
             isEmpty = false;
             return false;
         }
 
         if (piece == BoxPieceId::LOOP_CALL) {
-            for (size_t loopSlot = 0; loopSlot < BOX_LOOP_SLOTS; ++loopSlot) {
-                /* The zone is walked on the raw board: a LOOP_CALL inside it
-                 * normalises to EMPTY below but is still a piece, so only a
-                 * genuinely empty slot ends the zone */
-                if (boardPieces[BOX_MAIN_SLOTS + loopSlot] == BoxPieceId::EMPTY) {
-                    break;
-                }
-
-                if (loopPieces[loopSlot] == BoxPieceId::EMPTY) {
-                    continue;
-                }
-
-                if (!appendPieceCommand(packet, loopPieces[loopSlot])) {
-                    isEmpty = false;
-                    return false;
-                }
-            }
-            continue;
+            needsLoop = true;
         }
 
-        if (!appendPieceCommand(packet, piece)) {
+        if (!appendMainPiece(packet, piece)) {
             isEmpty = false;
             return false;
         }
     }
 
-    isEmpty = packet.count == 0;
+    /* The loop zone is only worth sending when a main slot replays it, and
+     * the raw board slot ends the walk: a normalized LOOP_CALL is a piece
+     * that contributes nothing, not an empty slot */
+    if (needsLoop) {
+        for (size_t slot = 0; slot < BOX_LOOP_SLOTS; ++slot) {
+            if (boardPieces[BOX_MAIN_SLOTS + slot] == BoxPieceId::EMPTY) {
+                break;
+            }
+
+            if (loopPieces[slot] == BoxPieceId::EMPTY) {
+                continue;
+            }
+
+            packet.loop[packet.loopCount] = static_cast<uint8_t>(pieceToCommand(loopPieces[slot]));
+            ++packet.loopCount;
+        }
+    }
+
+    for (size_t slot = 0; slot < packet.mainCount; ++slot) {
+        executed += (packet.main[slot] == static_cast<uint8_t>(CommandId::LOOP_CALL)) ?
+                            packet.loopCount :
+                            1U;
+    }
+
+    isEmpty = executed == 0;
     return !isEmpty;
 }

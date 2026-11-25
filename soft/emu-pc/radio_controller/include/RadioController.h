@@ -52,6 +52,14 @@ public:
         return versionLastMs;
     }
 
+    /** peerBusy(): the last Version answer said the other side still has a
+     * program to run, so a box can keep its animation honest without
+     * guessing how long the program will take */
+    bool peerBusy() const
+    {
+        return versionBusy;
+    }
+
     /** requestVersionLog(): print the next Version answer even when it is the
      * build the periodic ping already showed */
     void requestVersionLog()
@@ -82,6 +90,17 @@ private:
      */
     void decodeCommandPacket(const CommandPacket &packet);
 
+    /* Expand a program into the car's command queue: every loop marker is
+     * replaced by the loop zone it carries */
+    void decodeProgram(const ProgramPacket &packet);
+
+    /* Enqueue one raw command byte; false when the queue cannot take it */
+    bool enqueueCommand(uint8_t rawCommand);
+
+    /* Enqueue a run of raw command bytes, skipping the no-op ones; false as
+     * soon as the queue cannot take another one */
+    bool enqueueCommands(const uint8_t *commands, uint8_t count);
+
     /* Reassemble one received log fragment and print the line once the
      * final piece arrives */
     void handleLogFragment(const uint8_t *buffer);
@@ -104,6 +123,7 @@ private:
     uint32_t versionLastMs = 0;
     uint16_t versionBuild = 0;
     uint8_t versionWire = 0;
+    bool versionBusy = false;
     char versionHash[28] = "";
     bool versionLogForced = false;
 };

@@ -1,6 +1,7 @@
 /* Radio side of the bench: the program send test, the radio menu and the
  * car stream listener */
 #include "CommandPacket.h"
+#include "PacketTag.h"
 #include "PieceProgram.h"
 #include "RadioProtocol.h"
 #include "hwtest.h"
@@ -283,7 +284,7 @@ static void radio_run_send_feedback(void (*animation)())
 void radio_run_send_pieces_test()
 {
     BoxBoardPieces board = {};
-    CommandPacket packet = {};
+    ProgramPacket packet = {};
     bool isEmpty         = true;
     bool hasLoopCall     = false;
     bool built           = false;
@@ -343,16 +344,31 @@ void radio_run_send_pieces_test()
         return;
     }
 
-    Serial.print("[send] program: ");
-    Serial.print(static_cast<int>(packet.count));
-    Serial.print(" command(s) [");
-    for (uint8_t i = 0; i < packet.count; ++i)
+    /* The program travels as its two zones: the main sequence keeps the
+     * LOOP_CALL markers and the loop zone rides beside it */
+    packet.tag = static_cast<uint8_t>(PacketTag::Program);
+
+    Serial.print("[send] program: main=");
+    Serial.print(static_cast<int>(packet.mainCount));
+    Serial.print(" [");
+    for (uint8_t i = 0; i < packet.mainCount; ++i)
     {
         if (i > 0)
         {
             Serial.print(' ');
         }
-        Serial.print(static_cast<int>(packet.commands[i]));
+        Serial.print(static_cast<int>(packet.main[i]));
+    }
+    Serial.print("] loop=");
+    Serial.print(static_cast<int>(packet.loopCount));
+    Serial.print(" [");
+    for (uint8_t i = 0; i < packet.loopCount; ++i)
+    {
+        if (i > 0)
+        {
+            Serial.print(' ');
+        }
+        Serial.print(static_cast<int>(packet.loop[i]));
     }
     Serial.println("]");
 

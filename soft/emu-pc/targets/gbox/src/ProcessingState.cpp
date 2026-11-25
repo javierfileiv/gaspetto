@@ -5,7 +5,7 @@
 void ProcessingState::enter()
 {
     GBox *box = static_cast<GBox *>(active_object_);
-    CommandPacket packet{};
+    ProgramPacket packet{};
     bool isEmpty = false;
     const bool appending = box->isProgramRunning();
 

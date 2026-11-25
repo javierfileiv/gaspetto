@@ -42,7 +42,8 @@ struct __attribute__((packed)) VersionPacket {
     uint8_t tag; /* 1 - PacketTag::Version, or VersionRequest to ask */
     uint8_t wire; /* 1 - kWireProtocolVersion of the sender */
     uint16_t build; /* 2 - commit count the binary was compiled from */
-    char version[28]; /* 28 - short revision, "-dirty" included when it was */
+    uint8_t busy; /* 1 - 1 while the sender still has a program to run */
+    char version[27]; /* 27 - short revision, "-dirty" included when it was */
 };
 
 static_assert(sizeof(VersionPacket) == 32, "VersionPacket must be exactly 32 bytes");

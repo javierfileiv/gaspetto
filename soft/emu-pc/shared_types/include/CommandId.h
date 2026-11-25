@@ -12,7 +12,10 @@ enum class CommandId : uint8_t {
     MOTOR_TURN_LEFT = 4,
     MOTOR_STOP = 5,
     QUEUE_CLEAR = 6,
-    MAX_COMMAND_ID = 7,
+    /* A marker, not an action: the car replays the loop zone here instead of
+     * receiving the same commands once per repetition */
+    LOOP_CALL = 7,
+    MAX_COMMAND_ID = 8,
 };
 
 inline const char *commandIdToString(CommandId id)
@@ -32,6 +35,8 @@ inline const char *commandIdToString(CommandId id)
         return "MOTOR_STOP";
     case CommandId::QUEUE_CLEAR:
         return "QUEUE_CLEAR";
+    case CommandId::LOOP_CALL:
+        return "LOOP_CALL";
     default:
         return "UNKNOWN";
     }

@@ -722,7 +722,7 @@ void GBox::scanSlots()
     }
 }
 
-bool GBox::buildProgram(CommandPacket &packet, bool &isEmpty)
+bool GBox::buildProgram(ProgramPacket &packet, bool &isEmpty)
 {
     BoxBoardPieces boardPieces = {};
 
@@ -733,49 +733,65 @@ bool GBox::buildProgram(CommandPacket &packet, bool &isEmpty)
     const bool built = buildProgramFromPieces(boardPieces, packet, isEmpty);
     if (!built) {
         if (isEmpty) {
-            LOGLN("Board scan produced an empty payload.");
+            LOGLN("Board scan produced an empty program.");
         } else {
-            LOGLN("Program build failed due to invalid token or payload overflow.");
+            LOGLN("Program build failed due to an invalid token.");
         }
         return false;
     }
 
-    LOG("Program payload count: ");
-    LOG(packet.count);
+    LOG("Program pieces: main=");
+    LOG(packet.mainCount);
+    LOG(" loop=");
+    LOG(packet.loopCount);
     LOGLN();
     return true;
 }
 
-bool GBox::sendProgram(const CommandPacket &packet)
+bool GBox::sendProgram(const ProgramPacket &program)
 {
     if (_ctx.radioController == nullptr) {
         LOGLN("Radio controller unavailable.");
         return false;
     }
 
-    LOG("Sending program with ");
-    LOG(packet.count);
-    LOGLN(" commands.");
-
-    const bool wasRunning = programRunning_;
-    const bool sent = _ctx.radioController->sendBuffer(&packet, sizeof(packet));
-
-    /* The car appends a program sent while another runs, so the breath must not
-     * jump back to black for it. A failed send does not cancel the run either:
-     * the car is still driving the previous program */
-    if (sent) {
-        /* An appended program extends the run, so the cap restarts with every
-         * accepted send instead of expiring mid-program */
-        programStartedMs_ = millis();
-
-        if (!wasRunning) {
-            programAnimMs_ = millis();
-            programAnimStep_ = 0;
-        }
+    if (program.mainCount == 0 || program.mainCount > BOX_MAIN_SLOTS ||
+        program.loopCount > BOX_LOOP_SLOTS) {
+        LOGLN("Invalid program, nothing to send.");
+        return false;
     }
 
-    programRunning_ = sent || wasRunning;
-    return sent;
+    const bool wasRunning = programRunning_;
+    ProgramPacket packet = program;
+
+    packet.tag = static_cast<uint8_t>(PacketTag::Program);
+
+    LOG("Sending program main=");
+    LOG(packet.mainCount);
+    LOG(" loop=");
+    LOGLN(packet.loopCount);
+
+    if (!_ctx.radioController->sendBuffer(&packet, sizeof(packet))) {
+        /* The car may have received the payload even when the acknowledge
+         * never came back, so clear it rather than risk a program the box
+         * believes it did not send */
+        LOGLN("Program refused; clearing the car queue.");
+        sendClearQueueCommand();
+        programRunning_ = false;
+        return false;
+    }
+
+    /* An appended program extends the run, so the cap restarts with every
+     * accepted send instead of expiring mid-program */
+    programStartedMs_ = millis();
+
+    if (!wasRunning) {
+        programAnimMs_ = millis();
+        programAnimStep_ = 0;
+    }
+
+    programRunning_ = true;
+    return true;
 }
 
 void GBox::serviceProgramAnimation()
@@ -786,7 +802,9 @@ void GBox::serviceProgramAnimation()
 
     const uint32_t now = millis();
 
-    /* The end notice never came: stop pretending the car is still working */
+    /* The end notice never came and the car stopped answering: stop
+     * pretending it is still working. Every answer pushes the cap, so only a
+     * car that has gone silent trips it */
     if ((now - programStartedMs_) >= kProgramDoneTimeoutMs) {
         programRunning_ = false;
         led_strip_set(kLedCar, 0, 0, 0);
@@ -825,6 +843,14 @@ void GBox::serviceLink()
     if (answerMs != 0 && answerMs != lastVersionSeenMs_) {
         lastVersionSeenMs_ = answerMs;
         linkMonitor_.noteAnswer(answerMs);
+
+        /* The car answers while it drives, and it says whether it still has
+         * commands queued: while it is busy, each answer pushes the cap so a
+         * long program keeps its yellow. Once it reports idle, the cap runs
+         * again and stops a blink whose ProgramDone was lost */
+        if (programRunning_ && _ctx.radioController->peerBusy()) {
+            programStartedMs_ = now;
+        }
     }
 
     if (!linkMonitor_.service(now)) {

@@ -307,10 +307,18 @@ TEST(GBoxButtonInterruptTest, RadioFailureDuringNormalOperation)
 
     {
         InSequence seq;
+        /* The program is refused, so the box follows with the clear packet
+         * that wipes whatever the car may already have queued */
+        EXPECT_CALL(rig.mockRf24, _stopListening());
+        EXPECT_CALL(rig.mockRf24, _startWrite(_, sizeof(ProgramPacket), false))
+                .WillOnce(Return(true));
+        EXPECT_CALL(rig.mockRf24, _txStandBy(_, _)).WillOnce(Return(false));
+        EXPECT_CALL(rig.mockRf24, _startListening());
+
         EXPECT_CALL(rig.mockRf24, _stopListening());
         EXPECT_CALL(rig.mockRf24, _startWrite(_, sizeof(CommandPacket), false))
                 .WillOnce(Return(true));
-        EXPECT_CALL(rig.mockRf24, _txStandBy(_, _)).WillOnce(Return(false));
+        EXPECT_CALL(rig.mockRf24, _txStandBy(_, _)).WillOnce(Return(true));
         EXPECT_CALL(rig.mockRf24, _startListening());
     }
 
@@ -373,7 +381,7 @@ TEST(GBoxButtonInterruptTest, InterruptedScanTransitionsToIdle)
 /* ============================================================================ */
 /* Test: Overflow board with button press                                     */
 /* ============================================================================ */
-TEST(GBoxButtonInterruptTest, OverflowBoardWithButtonPressFails)
+TEST(GBoxButtonInterruptTest, OverflowBoardWithButtonPressSendsOneProgram)
 {
     BoxTestRig rig;
 
@@ -381,10 +389,15 @@ TEST(GBoxButtonInterruptTest, OverflowBoardWithButtonPressFails)
 
     gbox_test::injectOverflowBoard(rig.box);
 
-    EXPECT_CALL(rig.mockRf24, _stopListening()).Times(0);
-    EXPECT_CALL(rig.mockRf24, _startWrite(_, _, _)).Times(0);
-    EXPECT_CALL(rig.mockRf24, _txStandBy(_, _)).Times(0);
-    EXPECT_CALL(rig.mockRf24, _startListening()).Times(0);
+    /* 32 executed commands, sent as four markers and eight loop pieces */
+    {
+        InSequence seq;
+        EXPECT_CALL(rig.mockRf24, _stopListening());
+        EXPECT_CALL(rig.mockRf24, _startWrite(_, sizeof(ProgramPacket), false))
+                .WillOnce(Return(true));
+        EXPECT_CALL(rig.mockRf24, _txStandBy(_, _)).WillOnce(Return(true));
+        EXPECT_CALL(rig.mockRf24, _startListening());
+    }
 
     ASSERT_EQ(rig.box.postEvent(makeButtonPressedEvent()), 0);
     rig.box.work();

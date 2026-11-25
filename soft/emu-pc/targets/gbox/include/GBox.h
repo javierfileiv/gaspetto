@@ -78,8 +78,8 @@ public:
     void runRfErrorAnimation();
     void runProgramDoneAnimation();
     void scanSlots();
-    bool buildProgram(CommandPacket &packet, bool &isEmpty);
-    bool sendProgram(const CommandPacket &packet);
+    bool buildProgram(ProgramPacket &packet, bool &isEmpty);
+    bool sendProgram(const ProgramPacket &program);
 
     /* True from the send of a program until the car reports its end */
     bool isProgramRunning() const

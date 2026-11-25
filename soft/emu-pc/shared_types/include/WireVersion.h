@@ -8,4 +8,4 @@
  *
  * It travels once, in the first packet of a session, never in every packet:
  * the handshake is where a mismatch costs nothing to detect */
-constexpr uint8_t kWireProtocolVersion = 1;
+constexpr uint8_t kWireProtocolVersion = 2;

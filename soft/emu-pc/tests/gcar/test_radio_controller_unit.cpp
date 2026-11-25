@@ -180,7 +180,37 @@ TEST_F(RadioControllerUnitTest, ProcessRadioAnswersAVersionRequest)
                 EXPECT_EQ(static_cast<uint8_t>(PacketTag::Version), answer.tag);
                 EXPECT_EQ(kWireProtocolVersion, answer.wire);
                 EXPECT_EQ(static_cast<uint16_t>(FW_VERSION), answer.build);
+                EXPECT_EQ(0, answer.busy);
                 EXPECT_STREQ(FW_BUILD, answer.version);
+                return true;
+            }));
+    EXPECT_CALL(rf, _txStandBy(_, _)).WillOnce(Return(true));
+    EXPECT_CALL(rf, _startListening());
+
+    controller.processRadio();
+}
+
+TEST_F(RadioControllerUnitTest, VersionAnswerReportsAProgramStillQueued)
+{
+    Event pending = makeAction(CommandId::MOTOR_FORWARD);
+    ASSERT_TRUE(appQueue.enqueue(pending));
+
+    VersionPacket request = {};
+    request.tag = static_cast<uint8_t>(PacketTag::VersionRequest);
+
+    EXPECT_CALL(rf, _available(_)).WillOnce(Return(true));
+    EXPECT_CALL(rf, _read(_, sizeof(VersionPacket)))
+            .WillOnce(Invoke([&request](void *buf, uint8_t len) {
+                ASSERT_EQ(len, sizeof(VersionPacket));
+                std::memcpy(buf, &request, sizeof(request));
+            }));
+
+    EXPECT_CALL(rf, _stopListening());
+    EXPECT_CALL(rf, _startWrite(_, sizeof(VersionPacket), false))
+            .WillOnce(Invoke([](const void *buf, uint8_t len, bool) {
+                VersionPacket answer = {};
+                std::memcpy(&answer, buf, sizeof(answer));
+                EXPECT_EQ(1, answer.busy);
                 return true;
             }));
     EXPECT_CALL(rf, _txStandBy(_, _)).WillOnce(Return(true));
@@ -442,4 +472,361 @@ TEST_F(RadioControllerUnitTest, SettersAndQuietModeAreCovered)
 
     /* Already listening: the second false must not touch the radio */
     controller.setQuiet(false);
+}
+
+TEST_F(RadioControllerUnitTest, ProcessRadioExpandsTheLoopZone)
+{
+    ProgramPacket program{};
+    program.tag = static_cast<uint8_t>(PacketTag::Program);
+    program.mainCount = 3;
+    program.main[0] = static_cast<uint8_t>(CommandId::MOTOR_FORWARD);
+    program.main[1] = static_cast<uint8_t>(CommandId::LOOP_CALL);
+    program.main[2] = static_cast<uint8_t>(CommandId::MOTOR_BACKWARD);
+    program.loopCount = 2;
+    program.loop[0] = static_cast<uint8_t>(CommandId::MOTOR_TURN_LEFT);
+    program.loop[1] = static_cast<uint8_t>(CommandId::MOTOR_TURN_RIGHT);
+
+    EXPECT_CALL(rf, _available(_)).WillOnce(Return(true));
+    EXPECT_CALL(rf, _read(_, sizeof(CommandPacket)))
+            .WillOnce(Invoke([&program](void *buf, uint8_t len) {
+                ASSERT_EQ(len, sizeof(CommandPacket));
+                std::memset(buf, 0, len);
+                std::memcpy(buf, &program, sizeof(program));
+            }));
+
+    controller.processRadio();
+
+    /* The marker is replaced by the loop zone in place, so the car's queue
+     * never sees LOOP_CALL itself */
+    Event e0{}, e1{}, e2{}, e3{};
+    ASSERT_TRUE(appQueue.dequeue(e0));
+    ASSERT_TRUE(appQueue.dequeue(e1));
+    ASSERT_TRUE(appQueue.dequeue(e2));
+    ASSERT_TRUE(appQueue.dequeue(e3));
+
+    EXPECT_EQ(e0.getPayload(), CommandId::MOTOR_FORWARD);
+    EXPECT_EQ(e1.getPayload(), CommandId::MOTOR_TURN_LEFT);
+    EXPECT_EQ(e2.getPayload(), CommandId::MOTOR_TURN_RIGHT);
+    EXPECT_EQ(e3.getPayload(), CommandId::MOTOR_BACKWARD);
+    EXPECT_TRUE(appQueue.IsEmpty());
+}
+
+TEST_F(RadioControllerUnitTest, AFullProgramFillsTheWholeQueue)
+{
+    ProgramPacket program{};
+    program.tag = static_cast<uint8_t>(PacketTag::Program);
+    program.mainCount = BOX_MAIN_SLOTS;
+    program.loopCount = BOX_LOOP_SLOTS;
+
+    for (uint8_t i = 0; i < program.mainCount; ++i) {
+        program.main[i] = static_cast<uint8_t>(CommandId::LOOP_CALL);
+    }
+    for (uint8_t i = 0; i < program.loopCount; ++i) {
+        program.loop[i] = static_cast<uint8_t>(CommandId::MOTOR_FORWARD);
+    }
+
+    EXPECT_CALL(rf, _available(_)).WillOnce(Return(true));
+    EXPECT_CALL(rf, _read(_, sizeof(CommandPacket)))
+            .WillOnce(Invoke([&program](void *buf, uint8_t len) {
+                ASSERT_EQ(len, sizeof(CommandPacket));
+                std::memset(buf, 0, len);
+                std::memcpy(buf, &program, sizeof(program));
+            }));
+
+    controller.processRadio();
+
+    /* Twelve markers over eight pieces execute 96 commands, and the queue is
+     * sized for exactly that many */
+    EXPECT_EQ(appQueue.GetSize(), BOX_MAX_EXECUTED_COMMANDS);
+    EXPECT_TRUE(appQueue.IsFull());
+}
+
+TEST_F(RadioControllerUnitTest, ProcessRadioDropsAnInvalidProgram)
+{
+    ProgramPacket program{};
+    program.tag = static_cast<uint8_t>(PacketTag::Program);
+    program.mainCount = static_cast<uint8_t>(BOX_MAIN_SLOTS + 1);
+    program.main[0] = static_cast<uint8_t>(CommandId::MOTOR_FORWARD);
+
+    EXPECT_CALL(rf, _available(_)).WillOnce(Return(true));
+    EXPECT_CALL(rf, _read(_, sizeof(CommandPacket)))
+            .WillOnce(Invoke([&program](void *buf, uint8_t len) {
+                ASSERT_EQ(len, sizeof(CommandPacket));
+                std::memset(buf, 0, len);
+                std::memcpy(buf, &program, sizeof(program));
+            }));
+
+    controller.processRadio();
+
+    EXPECT_TRUE(appQueue.IsEmpty());
+}
+
+TEST_F(RadioControllerUnitTest, ProcessRadioSkipsNoOpProgramCommands)
+{
+    ProgramPacket program{};
+    program.tag = static_cast<uint8_t>(PacketTag::Program);
+    program.mainCount = 3;
+    program.main[0] = static_cast<uint8_t>(CommandId::NONE);
+    program.main[1] = static_cast<uint8_t>(CommandId::MOTOR_FORWARD);
+    program.main[2] = static_cast<uint8_t>(CommandId::LOOP_CALL);
+    program.loopCount = 2;
+    program.loop[0] = static_cast<uint8_t>(CommandId::NONE);
+    program.loop[1] = static_cast<uint8_t>(CommandId::LOOP_CALL);
+
+    EXPECT_CALL(rf, _available(_)).WillOnce(Return(true));
+    EXPECT_CALL(rf, _read(_, sizeof(CommandPacket)))
+            .WillOnce(Invoke([&program](void *buf, uint8_t len) {
+                ASSERT_EQ(len, sizeof(CommandPacket));
+                std::memset(buf, 0, len);
+                std::memcpy(buf, &program, sizeof(program));
+            }));
+
+    controller.processRadio();
+
+    /* Padding bytes and markers never become actions, even when a malformed
+     * loop zone carries a marker of its own */
+    EXPECT_EQ(appQueue.GetSize(), 1);
+    Event evt{};
+    ASSERT_TRUE(appQueue.dequeue(evt));
+    EXPECT_EQ(evt.getPayload(), CommandId::MOTOR_FORWARD);
+}
+
+TEST_F(RadioControllerUnitTest, ProgramWithoutAnAppQueueDoesNotCrash)
+{
+    RadioController noQueue(rf, nullptr, gbox_pipe_name, gcar_pipe_name);
+    CommandPacket packet{};
+    packet.count = 1;
+    packet.commands[0] = static_cast<uint8_t>(CommandId::MOTOR_FORWARD);
+
+    EXPECT_CALL(rf, _available(_)).WillOnce(Return(true));
+    EXPECT_CALL(rf, _read(_, sizeof(CommandPacket)))
+            .WillOnce(Invoke([&packet](void *buf, uint8_t len) {
+                ASSERT_EQ(len, sizeof(CommandPacket));
+                std::memcpy(buf, &packet, sizeof(packet));
+            }));
+
+    testing::internal::CaptureStdout();
+    noQueue.processRadio();
+    const std::string out = testing::internal::GetCapturedStdout();
+
+    EXPECT_NE(out.find("app queue unavailable"), std::string::npos);
+}
+
+namespace
+{
+int programDoneCalls = 0;
+int otaCalls = 0;
+uint8_t otaKind = 0;
+
+void countProgramDone()
+{
+    ++programDoneCalls;
+}
+
+void captureOta(const OtaPacket &packet)
+{
+    ++otaCalls;
+    otaKind = packet.kind;
+}
+} /* namespace */
+
+TEST_F(RadioControllerUnitTest, ProcessRadioReportsProgramDoneToItsHandler)
+{
+    programDoneCalls = 0;
+    controller.setProgramDoneHandler(countProgramDone);
+
+    uint8_t packet[32] = {};
+    packet[0] = static_cast<uint8_t>(PacketTag::ProgramDone);
+
+    EXPECT_CALL(rf, _available(_)).WillOnce(Return(true));
+    EXPECT_CALL(rf, _read(_, sizeof(CommandPacket)))
+            .WillOnce(Invoke([&packet](void *buf, uint8_t len) { std::memcpy(buf, packet, len); }));
+
+    controller.processRadio();
+
+    /* The car's end notice is handed to the application, never queued */
+    EXPECT_EQ(programDoneCalls, 1);
+    EXPECT_TRUE(appQueue.IsEmpty());
+}
+
+TEST_F(RadioControllerUnitTest, ProcessRadioHandsOtaPacketsToItsHandler)
+{
+    otaCalls = 0;
+    otaKind = 0;
+    controller.setOtaHandler(captureOta);
+
+    OtaPacket packet{};
+    packet.tag = static_cast<uint8_t>(PacketTag::Ota);
+    packet.kind = 7;
+
+    EXPECT_CALL(rf, _available(_)).WillOnce(Return(true));
+    EXPECT_CALL(rf, _read(_, sizeof(CommandPacket)))
+            .WillOnce(Invoke([&packet](void *buf, uint8_t len) {
+                ASSERT_EQ(len, sizeof(packet));
+                std::memcpy(buf, &packet, sizeof(packet));
+            }));
+
+    controller.processRadio();
+
+    EXPECT_EQ(otaCalls, 1);
+    EXPECT_EQ(otaKind, 7);
+    EXPECT_TRUE(appQueue.IsEmpty());
+}
+
+TEST_F(RadioControllerUnitTest, ProcessRadioWarnsOnlyOnceAboutOtaWithoutAReceiver)
+{
+    OtaPacket packet{};
+    packet.tag = static_cast<uint8_t>(PacketTag::Ota);
+
+    EXPECT_CALL(rf, _available(_)).Times(2).WillRepeatedly(Return(true));
+    EXPECT_CALL(rf, _read(_, sizeof(CommandPacket)))
+            .Times(2)
+            .WillRepeatedly(Invoke([&packet](void *buf, uint8_t len) {
+                ASSERT_EQ(len, sizeof(packet));
+                std::memcpy(buf, &packet, sizeof(packet));
+            }));
+
+    testing::internal::CaptureStdout();
+    controller.processRadio();
+    controller.processRadio();
+    const std::string out = testing::internal::GetCapturedStdout();
+
+    /* A transfer is thousands of packets: one warning, not one per packet */
+    const size_t first = out.find("no receiver");
+    ASSERT_NE(first, std::string::npos);
+    EXPECT_EQ(out.find("no receiver", first + 1), std::string::npos);
+    EXPECT_TRUE(appQueue.IsEmpty());
+}
+
+TEST_F(RadioControllerUnitTest, EventWithoutAnAppQueueDoesNotCrash)
+{
+    RadioController noQueue(rf, nullptr, gbox_pipe_name, gcar_pipe_name);
+
+    EventPacket packet{};
+    packet.tag = static_cast<uint8_t>(PacketTag::Event);
+    packet.eventId = static_cast<uint8_t>(EventId::ACTION);
+    packet.payload = static_cast<uint8_t>(CommandId::MOTOR_STOP);
+
+    EXPECT_CALL(rf, _available(_)).WillOnce(Return(true));
+    EXPECT_CALL(rf, _read(_, sizeof(CommandPacket)))
+            .WillOnce(Invoke([&packet](void *buf, uint8_t len) {
+                std::memset(buf, 0, len);
+                std::memcpy(buf, &packet, sizeof(packet));
+            }));
+
+    testing::internal::CaptureStdout();
+    noQueue.processRadio();
+    const std::string out = testing::internal::GetCapturedStdout();
+
+    EXPECT_NE(out.find("app queue unavailable"), std::string::npos);
+}
+
+TEST_F(RadioControllerUnitTest, EventIsDroppedWhenTheAppQueueIsFull)
+{
+    fillAppQueue();
+
+    EventPacket packet{};
+    packet.tag = static_cast<uint8_t>(PacketTag::Event);
+    packet.eventId = static_cast<uint8_t>(EventId::ACTION);
+    packet.payload = static_cast<uint8_t>(CommandId::MOTOR_STOP);
+
+    EXPECT_CALL(rf, _available(_)).WillOnce(Return(true));
+    EXPECT_CALL(rf, _read(_, sizeof(CommandPacket)))
+            .WillOnce(Invoke([&packet](void *buf, uint8_t len) {
+                std::memset(buf, 0, len);
+                std::memcpy(buf, &packet, sizeof(packet));
+            }));
+
+    testing::internal::CaptureStdout();
+    controller.processRadio();
+    const std::string out = testing::internal::GetCapturedStdout();
+
+    EXPECT_NE(out.find("app queue full"), std::string::npos);
+    EXPECT_TRUE(appQueue.IsFull());
+}
+
+TEST_F(RadioControllerUnitTest, ProcessRadioTruncatesAnOverlongLogLine)
+{
+    uint8_t fragments[4][32] = {};
+
+    /* 64-byte reassembly buffer, 28-byte fragments: the third one no longer
+     * fits, and the empty final one flushes the line anyway */
+    for (int index = 0; index < 3; ++index) {
+        fragments[index][0] = static_cast<uint8_t>(PacketTag::Log);
+        fragments[index][1] = static_cast<uint8_t>(0x80 | 28);
+        std::memset(&fragments[index][2], 'x', 28);
+    }
+    fragments[3][0] = static_cast<uint8_t>(PacketTag::Log);
+    fragments[3][1] = 0;
+
+    {
+        InSequence seq;
+        for (auto &fragment : fragments) {
+            uint8_t *data = &fragment[0];
+            EXPECT_CALL(rf, _available(_)).WillOnce(Return(true));
+            EXPECT_CALL(rf, _read(_, sizeof(CommandPacket)))
+                    .WillOnce(Invoke(
+                            [data](void *buf, uint8_t len) { std::memcpy(buf, data, len); }));
+        }
+    }
+
+    testing::internal::CaptureStdout();
+    for (int index = 0; index < 4; ++index) {
+        controller.processRadio();
+    }
+    const std::string out = testing::internal::GetCapturedStdout();
+
+    EXPECT_NE(out.find("log line too long"), std::string::npos);
+}
+
+TEST_F(RadioControllerUnitTest, ProcessRadioNamesThePeerOnLogLines)
+{
+    controller.setLogPeerPrefix("car> ");
+
+    uint8_t fragment[32] = {};
+    fragment[0] = static_cast<uint8_t>(PacketTag::Log);
+    fragment[1] = 2;
+    std::memcpy(&fragment[2], "hi", 2);
+
+    EXPECT_CALL(rf, _available(_)).WillOnce(Return(true));
+    EXPECT_CALL(rf, _read(_, sizeof(CommandPacket)))
+            .WillOnce(Invoke(
+                    [&fragment](void *buf, uint8_t len) { std::memcpy(buf, fragment, len); }));
+
+    testing::internal::CaptureStdout();
+    controller.processRadio();
+    const std::string out = testing::internal::GetCapturedStdout();
+
+    EXPECT_NE(out.find("car> hi"), std::string::npos);
+}
+
+TEST_F(RadioControllerUnitTest, ClearCommandWipesTheQueueBeforeTheStop)
+{
+    Event pending = makeAction(CommandId::MOTOR_FORWARD);
+    ASSERT_TRUE(appQueue.enqueue(pending));
+    ASSERT_TRUE(appQueue.enqueue(pending));
+    ASSERT_EQ(appQueue.GetSize(), 2);
+
+    CommandPacket packet{};
+    packet.count = 2;
+    packet.commands[0] = static_cast<uint8_t>(CommandId::MOTOR_STOP);
+    packet.commands[1] = static_cast<uint8_t>(CommandId::QUEUE_CLEAR);
+
+    EXPECT_CALL(rf, _available(_)).WillOnce(Return(true));
+    EXPECT_CALL(rf, _read(_, sizeof(CommandPacket)))
+            .WillOnce(Invoke([&packet](void *buf, uint8_t len) {
+                ASSERT_EQ(len, sizeof(CommandPacket));
+                std::memcpy(buf, &packet, sizeof(packet));
+            }));
+
+    controller.processRadio();
+
+    /* The two pending movements are gone, and the stop is now at the head:
+     * the car does not have to finish the partial program first */
+    ASSERT_EQ(appQueue.GetSize(), 2);
+    Event first{}, second{};
+    ASSERT_TRUE(appQueue.dequeue(first));
+    ASSERT_TRUE(appQueue.dequeue(second));
+    EXPECT_EQ(first.getPayload(), CommandId::MOTOR_STOP);
+    EXPECT_EQ(second.getPayload(), CommandId::QUEUE_CLEAR);
 }

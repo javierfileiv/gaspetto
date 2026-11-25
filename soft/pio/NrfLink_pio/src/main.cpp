@@ -23,7 +23,7 @@ constexpr uint32_t kTelemetryPeriodMs = 500;
 /* A simulated command takes this long, which is about the car's quarter turn:
  * the box then has a real program window to animate */
 constexpr uint32_t kMovementDurationMs = 3000;
-constexpr uint8_t kProgramCapacity = BOX_MAX_PAYLOAD_COMMANDS;
+constexpr uint8_t kProgramCapacity = BOX_MAX_EXECUTED_COMMANDS;
 
 RF24 radio(NRF24_CE, NRF24_CSN);
 
@@ -59,8 +59,9 @@ constexpr uint32_t kLogPeriodMs = 430;
 uint32_t gLastLogMs = 0;
 uint16_t gLogTick = 0;
 
-/* Program builder and queue, mode 2 only */
-CommandPacket currentProgram{};
+/* Program builder and queue, mode 2 only. The packet carries the main
+ * sequence and the loop zone it replays, so the wire stays one payload */
+ProgramPacket currentProgram{};
 
 /* A line is printed as its fragments arrive. Buffering a whole line would cap
  * its length, and the longest lines are exactly the ones worth reading: the
@@ -79,10 +80,13 @@ void drainRadio();
 void drainLogFragment(uint8_t pipe, const uint8_t *payload);
 void displayTelemetry(const TelemetryPacket &t);
 void displayCommandPacket(const CommandPacket &pkt);
+void displayProgram(const ProgramPacket &program);
 void displayVersion(const VersionPacket &version);
 void sendVersionRequest();
 void respondVersion();
 void queueProgram(const CommandPacket &packet);
+void queueProgram(const ProgramPacket &program);
+void queueProgramCommands(const uint8_t *commands, uint8_t count);
 void serviceCarProgram();
 void sendProgramDone();
 
@@ -285,15 +289,8 @@ void startNextCommand()
     Serial.println(F(" ms"));
 }
 
-void queueProgram(const CommandPacket &packet)
+void reportProgramQueued(uint8_t accepted)
 {
-    uint8_t accepted = 0;
-
-    for (uint8_t i = 0; i < packet.count && gProgramCount < kProgramCapacity; ++i) {
-        gProgramCommands[gProgramCount++] = packet.commands[i];
-        ++accepted;
-    }
-
     Serial.print(F("[car] program queued: "));
     Serial.print(static_cast<int>(accepted));
     Serial.print(F(" command(s), "));
@@ -306,6 +303,68 @@ void queueProgram(const CommandPacket &packet)
         gProgramStartMs = millis();
         startNextCommand();
     }
+}
+
+void queueProgramCommands(const uint8_t *commands, uint8_t count)
+{
+    uint8_t accepted = 0;
+
+    for (uint8_t i = 0; i < count && gProgramCount < kProgramCapacity; ++i) {
+        gProgramCommands[gProgramCount++] = commands[i];
+        ++accepted;
+    }
+
+    reportProgramQueued(accepted);
+}
+
+void queueProgram(const CommandPacket &packet)
+{
+    uint8_t i;
+
+    /* The box clears the queue when a program was refused: the real car drops
+     * what it had and stops, so the emulator must not keep driving it and
+     * must report the batch over */
+    for (i = 0; i < packet.count; ++i) {
+        if (static_cast<CommandId>(packet.commands[i]) == CommandId::QUEUE_CLEAR) {
+            const bool wasActive = gProgramActive || gProgramCount > 0;
+
+            gProgramCount = 0;
+            gProgramIndex = 0;
+            gProgramActive = false;
+            Serial.println(F("[car] queue cleared"));
+            if (wasActive) {
+                sendProgramDone();
+            }
+            return;
+        }
+    }
+
+    queueProgramCommands(packet.commands, packet.count);
+}
+
+/* A program carries the loop zone once, so the emulator expands every marker
+ * exactly like the car does from the same packet */
+void queueProgram(const ProgramPacket &packet)
+{
+    uint8_t accepted = 0;
+    uint8_t i;
+    uint8_t j;
+
+    for (i = 0; i < packet.mainCount && i < BOX_MAIN_SLOTS; ++i) {
+        if (static_cast<CommandId>(packet.main[i]) == CommandId::LOOP_CALL) {
+            for (j = 0;
+                 j < packet.loopCount && j < BOX_LOOP_SLOTS && gProgramCount < kProgramCapacity;
+                 ++j) {
+                gProgramCommands[gProgramCount++] = packet.loop[j];
+                ++accepted;
+            }
+        } else if (gProgramCount < kProgramCapacity) {
+            gProgramCommands[gProgramCount++] = packet.main[i];
+            ++accepted;
+        }
+    }
+
+    reportProgramQueued(accepted);
 }
 
 void serviceCarProgram()
@@ -385,6 +444,9 @@ void respondVersion()
     answer.tag = static_cast<uint8_t>(PacketTag::Version);
     answer.wire = kWireProtocolVersion;
     answer.build = 0; /* this tool carries no commit stamp of its own */
+    /* Car mode still has a batch to play: the box keeps its yellow alive
+     * exactly as it would with a real car */
+    answer.busy = (gMode == kModeCar && (gProgramActive || gProgramCount > 0)) ? 1U : 0U;
     strncpy(answer.version, "nrf-link", sizeof(answer.version) - 1);
 
     radio_send(radio, &answer, sizeof(answer), kTxTimeoutMs);
@@ -399,6 +461,26 @@ void displayCommandPacket(const CommandPacket &pkt)
     for (i = 0; i < pkt.count && i < BOX_MAX_PAYLOAD_COMMANDS; ++i) {
         Serial.print(' ');
         Serial.print(commandIdToString(static_cast<CommandId>(pkt.commands[i])));
+    }
+    Serial.println();
+}
+
+void displayProgram(const ProgramPacket &program)
+{
+    uint8_t i;
+
+    Serial.print(F("[rx] Program main="));
+    Serial.print(program.mainCount);
+    for (i = 0; i < program.mainCount && i < BOX_MAIN_SLOTS; ++i) {
+        Serial.print(' ');
+        Serial.print(commandIdToString(static_cast<CommandId>(program.main[i])));
+    }
+
+    Serial.print(F(" loop="));
+    Serial.print(program.loopCount);
+    for (i = 0; i < program.loopCount && i < BOX_LOOP_SLOTS; ++i) {
+        Serial.print(' ');
+        Serial.print(commandIdToString(static_cast<CommandId>(program.loop[i])));
     }
     Serial.println();
 }
@@ -497,15 +579,15 @@ void sendIrqTest()
 
 void addCommandToProgram(CommandId cmd)
 {
-    if (currentProgram.count < BOX_MAX_PAYLOAD_COMMANDS) {
-        currentProgram.commands[currentProgram.count++] = static_cast<uint8_t>(cmd);
+    if (currentProgram.mainCount < BOX_MAIN_SLOTS) {
+        currentProgram.main[currentProgram.mainCount++] = static_cast<uint8_t>(cmd);
         Serial.print(F("Added to program: "));
         Serial.print(commandIdToString(cmd));
         Serial.print(F(" (count: "));
-        Serial.print(currentProgram.count);
+        Serial.print(currentProgram.mainCount);
         Serial.println(F(")"));
     } else {
-        Serial.println(F("Program is full!"));
+        Serial.println(F("Program is full (12 main pieces)!"));
     }
 }
 
@@ -513,16 +595,17 @@ void sendProgram()
 {
     bool sent;
 
-    if (currentProgram.count == 0) {
+    if (currentProgram.mainCount == 0) {
         Serial.println(F("Program is empty!"));
         return;
     }
 
+    currentProgram.tag = static_cast<uint8_t>(PacketTag::Program);
     sent = radio_send(radio, &currentProgram, sizeof(currentProgram), kTxTimeoutMs);
 
     Serial.print(sent ? "Sent program with " : "FAILED to send program with ");
-    Serial.print(currentProgram.count);
-    Serial.println(F(" commands"));
+    Serial.print(currentProgram.mainCount);
+    Serial.println(F(" main piece(s)"));
 
     currentProgram = {}; /* Reset program. */
 }
@@ -625,6 +708,21 @@ void drainRadio()
             respondVersion();
         } else if (payload[0] == static_cast<uint8_t>(PacketTag::ProgramDone)) {
             Serial.println(F("[program] done: the car finished the batch"));
+        } else if (payload[0] == static_cast<uint8_t>(PacketTag::Program)) {
+            /* The main sequence and its loop zone: the emulated car expands
+             * the markers and plays the result like the real one */
+            if (gMode == kModeCar) {
+                ProgramPacket program;
+
+                memcpy(&program, payload, sizeof(program));
+                displayProgram(program);
+
+                if (gNoAck) {
+                    Serial.println(F("[fault] program dropped (ACK OFF)"));
+                } else {
+                    queueProgram(program);
+                }
+            }
         } else if (gMode == kModeCar) {
             CommandPacket cmd;
 

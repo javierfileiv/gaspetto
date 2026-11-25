@@ -194,6 +194,7 @@ void RadioController::processRadio()
             VersionPacket version;
             std::memcpy(&version, buffer, sizeof(version));
             versionLastMs = millis();
+            versionBusy = version.busy != 0;
 
             /* A box pings once a second: printing the same identity every time
              * would flood the console, so only a new one, or an answer the
@@ -216,6 +217,15 @@ void RadioController::processRadio()
                 LOG(F("), wire protocol v"));
                 LOGLN(static_cast<int>(version.wire));
             }
+            break;
+        }
+        case PacketTag::Program: {
+            /* The main sequence and the loop zone it replays: the car turns
+             * each marker into the loop commands, so the wire never carries
+             * the same run more than once */
+            ProgramPacket program;
+            std::memcpy(&program, buffer, sizeof(program));
+            decodeProgram(program);
             break;
         }
         case PacketTag::ProgramDone:
@@ -283,6 +293,9 @@ void RadioController::respondVersion()
     packet.tag = static_cast<uint8_t>(PacketTag::Version);
     packet.wire = kWireProtocolVersion;
     packet.build = static_cast<uint16_t>(FW_VERSION);
+    /* A non-empty queue is a program the car has not finished: the box uses
+     * this to keep a long yellow blink alive without guessing its duration */
+    packet.busy = (gaspettoQueue != nullptr && !gaspettoQueue->IsEmpty()) ? 1U : 0U;
     /* The revision is a short hash, "-dirty" included when the tree was not
      * clean at build time. The field starts zeroed, so an over-long string is
      * truncated instead of left unterminated */
@@ -408,30 +421,88 @@ void RadioController::decodeCommandPacket(const CommandPacket &packet)
         return;
     }
 
-    /* Enqueue each command as an ACTION event. */
-    for (uint8_t i = 0; i < packet.count; ++i) {
-        if (gaspettoQueue == nullptr) {
-            LOGLN(F("Radio RX: app queue unavailable."));
-            break;
+    /* The box uses this packet to stop a run and wipe what is left of it. The
+     * clear has to happen before the enqueue: otherwise the stop would land
+     * behind the partial program the car still has queued, and the car would
+     * drive that program to its end first. One pass over at most 31 bytes
+     * makes the pair immediate */
+    if (gaspettoQueue != nullptr) {
+        for (uint8_t i = 0; i < packet.count; ++i) {
+            if (static_cast<CommandId>(packet.commands[i]) == CommandId::QUEUE_CLEAR) {
+                gaspettoQueue->clear();
+                LOGLN(F("Radio RX: queue cleared before the stop"));
+                break;
+            }
         }
-        if (gaspettoQueue->IsFull()) {
-            LOGLN(F("Radio RX: app queue full."));
-            break;
-        }
-
-        CommandId cmdId = static_cast<CommandId>(packet.commands[i]);
-        LOG(F("Radio RX: command["));
-        LOG(static_cast<int>(i));
-        LOG(F("] "));
-        LOG(commandIdToString(cmdId));
-
-        if (cmdId == CommandId::NONE)
-            continue;
-        Event evt(EventId::ACTION, cmdId);
-        gaspettoQueue->enqueue(evt);
-        LOG(F(" queued; app queue size="));
-        LOGLN(static_cast<int>(gaspettoQueue->GetSize()));
     }
+
+    enqueueCommands(packet.commands, packet.count);
+}
+
+void RadioController::decodeProgram(const ProgramPacket &packet)
+{
+    if (packet.mainCount == 0 || packet.mainCount > BOX_MAIN_SLOTS ||
+        packet.loopCount > BOX_LOOP_SLOTS) {
+        LOGLN(F("Radio RX: invalid program, dropped."));
+        return;
+    }
+
+    LOG(F("Radio RX: program main="));
+    LOG(static_cast<int>(packet.mainCount));
+    LOG(F(" loop="));
+    LOGLN(static_cast<int>(packet.loopCount));
+
+    for (uint8_t i = 0; i < packet.mainCount; ++i) {
+        const bool queued = (static_cast<CommandId>(packet.main[i]) == CommandId::LOOP_CALL) ?
+                                    enqueueCommands(packet.loop, packet.loopCount) :
+                                    enqueueCommand(packet.main[i]);
+
+        /* The queue is full: the rest of the program cannot run, so stop
+         * instead of repeating the same refusal for every remaining piece */
+        if (!queued) {
+            return;
+        }
+    }
+}
+
+bool RadioController::enqueueCommand(uint8_t rawCommand)
+{
+    if (gaspettoQueue == nullptr) {
+        LOGLN(F("Radio RX: app queue unavailable."));
+        return false;
+    }
+    if (gaspettoQueue->IsFull()) {
+        LOGLN(F("Radio RX: app queue full."));
+        return false;
+    }
+
+    CommandId cmdId = static_cast<CommandId>(rawCommand);
+    LOG(F("Radio RX: command "));
+    LOG(commandIdToString(cmdId));
+
+    /* A marker or a padding byte is not an action: the program decoder has
+     * already replaced every LOOP_CALL with the loop zone */
+    if (cmdId == CommandId::NONE || cmdId == CommandId::LOOP_CALL) {
+        LOGLN();
+        return true;
+    }
+
+    Event evt(EventId::ACTION, cmdId);
+    gaspettoQueue->enqueue(evt);
+    LOG(F(" queued; app queue size="));
+    LOGLN(static_cast<int>(gaspettoQueue->GetSize()));
+    return true;
+}
+
+bool RadioController::enqueueCommands(const uint8_t *commands, uint8_t count)
+{
+    for (uint8_t i = 0; i < count; ++i) {
+        if (!enqueueCommand(commands[i])) {
+            return false;
+        }
+    }
+
+    return true;
 }
 
 void RadioController::handleLogFragment(const uint8_t *buffer)
