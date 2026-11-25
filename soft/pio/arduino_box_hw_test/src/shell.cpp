@@ -17,7 +17,7 @@ void shell_print_usb_help()
         Serial.println("   health mode");
         Serial.println("   h rerun cycle | c calibration | s health cycle");
         Serial.println("   e stream | r ping | l leds | t radio | v version");
-        Serial.println("   b deep sleep | D DFU bootloader | R reset | ? help");
+        Serial.println("   b deep sleep | d/D DFU bootloader | R reset | ? help");
     }
     else
     {
@@ -25,7 +25,7 @@ void shell_print_usb_help()
         Serial.println("   c scan | s scan | h health");
         Serial.println("   m live monitor | f frozen | k forget | j campaign");
         Serial.println("   p send the board | e stream | r ping | l leds | t radio");
-        Serial.println("   v version | b deep sleep | D DFU bootloader | R reset | ? help");
+        Serial.println("   v version | b deep sleep | d/D DFU bootloader | R reset | ? help");
     }
 }
 
@@ -428,6 +428,10 @@ void shell_handle_usb_commands()
             }
             break;
         }
+        /* Lowercase alias for the PC link tool: it writes the production
+         * shell's "dfu" line, and the first byte has to mean the same here.
+         * The standalone bench keeps D as its documented key */
+        case 'd':
         case 'D':
             Serial.println("   DFU: reflash or power-cycle to exit");
             enterDfuBootloader();

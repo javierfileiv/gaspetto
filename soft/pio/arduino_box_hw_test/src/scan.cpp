@@ -305,6 +305,13 @@ void scan_run_piece_calibration()
      * production legacy table and the scan never used them */
     Serial.println("decode: per-slot rows, see row=[...] on each slot line");
 
+    /* The board has two sequences: the main run the car plays in order, and
+     * the loop zone a LOOP_CALL replays. Print them apart so a piece read at
+     * the zone boundary is obvious in the log */
+    Serial.print("--- MAIN ZONE (slots 1-");
+    Serial.print(static_cast<int>(BOX_MAIN_SLOTS));
+    Serial.println(") ---");
+
     /* No rail held around the scan: the readings below pulse it themselves,
      * exactly like the game and 'p' do. Holding it here would warm the board
      * through the whole scan, so this path would calibrate against a
@@ -313,6 +320,17 @@ void scan_run_piece_calibration()
     for (uint8_t deviceIndex = 0; deviceIndex < ADS_COUNT; ++deviceIndex)
     {
         const AdsTestEntry &entry = ADS_TESTS[deviceIndex];
+
+        /* Four channels per ADS chip: the fourth chip opens the loop zone,
+         * and the header prints even when that chip does not answer */
+        if (deviceIndex == BOX_MAIN_SLOTS / 4)
+        {
+            Serial.print("--- LOOP ZONE (slots ");
+            Serial.print(static_cast<int>(BOX_MAIN_SLOTS) + 1);
+            Serial.print('-');
+            Serial.print(static_cast<int>(BOX_TOTAL_SLOTS));
+            Serial.println(") ---");
+        }
 
         /* Check if device is accessible. The chip hangs on the sensor rail,
          * so take it for the probe and give it straight back: the readings
@@ -429,8 +447,21 @@ void scan_run_piece_calibration()
     }
     else
     {
+        Serial.print("--- MAIN ZONE (slots 1-");
+        Serial.print(static_cast<int>(BOX_MAIN_SLOTS));
+        Serial.println(") ---");
+
         for (uint8_t slotIndex = 0; slotIndex < CALIBRATION_SLOT_COUNT; ++slotIndex)
         {
+            if (slotIndex == BOX_MAIN_SLOTS)
+            {
+                Serial.print("--- LOOP ZONE (slots ");
+                Serial.print(static_cast<int>(BOX_MAIN_SLOTS) + 1);
+                Serial.print('-');
+                Serial.print(static_cast<int>(BOX_TOTAL_SLOTS));
+                Serial.println(") ---");
+            }
+
             Serial.print("   slot ");
             Serial.print(static_cast<int>(slotIndex) + 1);
             Serial.print(": ");
@@ -531,6 +562,23 @@ static bool scan_one_slot(uint8_t slot, BoxBoardPieces &board)
  * the build-error LEDs */
 bool scan_zone(uint8_t firstSlot, uint8_t endSlot, BoxBoardPieces &board, bool &sawLoopCall)
 {
+    /* The send test walks the two zones as two calls: name the zone before
+     * its slot lines so the operator can tell where the loop starts */
+    if (firstSlot == 0)
+    {
+        Serial.print("--- MAIN ZONE (slots 1-");
+        Serial.print(static_cast<int>(BOX_MAIN_SLOTS));
+        Serial.println(") ---");
+    }
+    else if (firstSlot == BOX_MAIN_SLOTS)
+    {
+        Serial.print("--- LOOP ZONE (slots ");
+        Serial.print(static_cast<int>(BOX_MAIN_SLOTS) + 1);
+        Serial.print('-');
+        Serial.print(static_cast<int>(BOX_TOTAL_SLOTS));
+        Serial.println(") ---");
+    }
+
     for (uint8_t slot = firstSlot; slot < endSlot; ++slot)
     {
         if (!scan_one_slot(slot, board))
