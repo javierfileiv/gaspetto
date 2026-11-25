@@ -379,6 +379,24 @@ void RadioController::setLogPeerPrefix(const char *prefix)
     logPeerPrefix = prefix;
 }
 
+uint32_t RadioController::irqEdgeCount() const
+{
+#if defined(NRF_IRQ_PIN)
+    return irq_edge_count;
+#else
+    return 0;
+#endif
+}
+
+uint32_t RadioController::irqLastEdgeMs() const
+{
+#if defined(NRF_IRQ_PIN)
+    return irq_last_edge_ms;
+#else
+    return 0;
+#endif
+}
+
 void RadioController::setQuiet(bool quiet)
 {
     if (quiet == radioQuiet) {

@@ -163,10 +163,19 @@ void handleUsbMaintenanceCommands()
                     Serial.flush();
                     delay(10);
                     NVIC_SystemReset();
+                } else if (commandEqualsIgnoreCase(command, "irq") ||
+                           commandEqualsIgnoreCase(command, "q")) {
+                    LOG(F("IRQ pin: edges="));
+                    LOG(radioController.irqEdgeCount());
+                    LOG(F(", last="));
+                    LOG(radioController.irqLastEdgeMs());
+                    LOG(F(" ms, level="));
+                    LOGLN(digitalRead(NRF_IRQ_PIN) == LOW ? F("LOW") : F("HIGH"));
                 } else if (commandEqualsIgnoreCase(command, "help") ||
                            commandEqualsIgnoreCase(command, "h") ||
                            commandEqualsIgnoreCase(command, "?")) {
-                    LOGLN("USB commands: dfu (d), reset (r), help (h, ?), ver (v), car (c), idle (i)");
+                    LOGLN("USB commands: dfu (d), reset (r), help (h, ?), ver (v), car (c), "
+                          "idle (i), irq (q)");
                 } else {
                     LOG("Unknown USB command: ");
                     LOGLN(command);

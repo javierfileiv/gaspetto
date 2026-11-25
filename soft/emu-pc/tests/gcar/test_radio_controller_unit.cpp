@@ -65,6 +65,37 @@ protected:
 };
 }
 
+TEST_F(RadioControllerUnitTest, IrqTestEventIsReportedAndNeverQueued)
+{
+    EventPacket packet{};
+    packet.tag = static_cast<uint8_t>(PacketTag::Event);
+    packet.eventId = static_cast<uint8_t>(EventId::IRQ_TEST);
+    packet.payload = static_cast<uint8_t>(CommandId::NONE);
+
+    EXPECT_CALL(rf, _available(_)).WillOnce(Return(true));
+    EXPECT_CALL(rf, _read(_, sizeof(CommandPacket)))
+            .WillOnce(Invoke([&packet](void *buf, uint8_t len) {
+                std::memset(buf, 0, len);
+                std::memcpy(buf, &packet, sizeof(packet));
+            }));
+
+    testing::internal::CaptureStdout();
+    controller.processRadio();
+    const std::string out = testing::internal::GetCapturedStdout();
+
+    /* A diagnostic for the operator, not something the state machine acts on */
+    EXPECT_NE(out.find("[irq]"), std::string::npos);
+    EXPECT_TRUE(appQueue.IsEmpty());
+}
+
+TEST_F(RadioControllerUnitTest, IrqCountersReadWithoutAnIrqPin)
+{
+    /* The host build has no IRQ pin wired: both getters answer a plain zero
+     * instead of leaking whatever the target happened to count */
+    EXPECT_EQ(controller.irqEdgeCount(), 0U);
+    EXPECT_EQ(controller.irqLastEdgeMs(), 0U);
+}
+
 TEST_F(RadioControllerUnitTest, ProcessRadioTransmitsQueuedEvent)
 {
     Event evt = makeAction(CommandId::MOTOR_TURN_LEFT);
