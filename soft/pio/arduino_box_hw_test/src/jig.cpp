@@ -227,6 +227,18 @@ static uint8_t captured_slot  = 0;
  * too weak to cross the presence threshold still has to be recordable */
 static bool capture_now = false;
 
+/* Play window: not a plateau. The piece is in the slot and moving, so the
+ * reading is expected to move; the window keeps the extremes and the mean
+ * for a fixed time, and restarts on its own if the piece leaves the slot */
+static bool play_active       = false;
+static bool play_left_hinted  = false;
+static uint32_t play_start_ms = 0;
+static int16_t play_min       = 0;
+static int16_t play_max       = 0;
+static int32_t play_sum       = 0;
+static uint16_t play_samples  = 0;
+static uint8_t play_slot      = 0;
+
 /* Current plateau window: the last few readings, with the oldest dropped as
  * new ones arrive. A plain accumulator was the first design and it never
  * recovered: once one reading widened the span past the tolerance, the oldest
@@ -243,6 +255,9 @@ static void jig_rebuild_refs();
 static void jig_store_maybe_save();
 static void jig_store_load();
 static void jig_store_save();
+
+/* Defined with the piece helpers, called by the plan before them */
+static uint8_t jig_best_orient(uint8_t type, uint8_t piece);
 
 /* Target on screen, so the prompt is printed only when it changes */
 static bool target_printed    = false;
@@ -729,12 +744,15 @@ static bool jig_next_target(JigTarget &target)
         }
     }
 
-    /* Gains: one piece of one type across the board. The gain is a property
-     * of the sensor's geometry, so a single type scales the four the same
-     * way and twenty placements are enough instead of eighty. Every slot gets
-     * a fresh idle first, the reference one included, so both ends of the
-     * ratio are measured in the same pass */
-    const uint8_t refPiece = jig_ref_piece(0);
+    /* Slots: one visit each, idle then gain then play. The gain is a property
+     * of the sensor's geometry, so one type scales the four the same way and
+     * twenty placements are enough instead of eighty. Every slot gets a fresh
+     * idle first, the reference one included, so both ends of the ratio are
+     * measured in the same pass. The play reuses that idle and walks the
+     * reference piece in its marked pose, so the position variance is
+     * measured where the game will see it */
+    const uint8_t refPiece   = jig_ref_piece(0);
+    const uint8_t playOrient = jig_best_orient(0, refPiece);
     for (uint8_t slot = 0; slot < JIG_SLOT_COUNT; ++slot)
     {
         if (jig_missing(JigKind::Idle, JIG_KEY_SLOT_IDLE, 0, 0, slot))
@@ -745,6 +763,11 @@ static bool jig_next_target(JigTarget &target)
         if (jig_missing(JigKind::Gain, 0, refPiece, 0, slot))
         {
             target = {JigKind::Gain, 0, refPiece, 0, slot};
+            return true;
+        }
+        if (jig_missing(JigKind::Play, 0, refPiece, playOrient, slot))
+        {
+            target = {JigKind::Play, 0, refPiece, playOrient, slot};
             return true;
         }
     }
@@ -773,6 +796,18 @@ static void jig_plateau_reset()
 {
     window_count = 0;
     window_next  = 0;
+}
+
+static void jig_play_reset()
+{
+    play_active      = false;
+    play_left_hinted = false;
+    play_start_ms    = 0;
+    play_min         = 0;
+    play_max         = 0;
+    play_sum         = 0;
+    play_samples     = 0;
+    play_slot        = 0;
 }
 
 static void jig_plateau_add(int16_t mean)
@@ -836,6 +871,7 @@ static void jig_print_progress()
     uint16_t censusDone = 0;
     uint16_t censusPlan = 0;
     uint16_t gainDone   = 0;
+    uint16_t playDone   = 0;
 
     for (uint8_t type = 0; type < JIG_TYPE_COUNT; ++type)
     {
@@ -852,11 +888,17 @@ static void jig_print_progress()
             }
         }
     }
+    const uint8_t refPiece   = jig_ref_piece(0);
+    const uint8_t playOrient = jig_best_orient(0, refPiece);
     for (uint8_t slot = 0; slot < JIG_SLOT_COUNT; ++slot)
     {
-        if (jig_find(JigKind::Gain, 0, jig_ref_piece(0), 0, slot) != nullptr)
+        if (jig_find(JigKind::Gain, 0, refPiece, 0, slot) != nullptr)
         {
             ++gainDone;
+        }
+        if (jig_find(JigKind::Play, 0, refPiece, playOrient, slot) != nullptr)
+        {
+            ++playDone;
         }
     }
 
@@ -866,6 +908,10 @@ static void jig_print_progress()
     Serial.print(censusPlan);
     Serial.print(", gains ");
     Serial.print(gainDone);
+    Serial.print('/');
+    Serial.print(JIG_SLOT_COUNT);
+    Serial.print(", plays ");
+    Serial.print(playDone);
     Serial.print('/');
     Serial.print(JIG_SLOT_COUNT);
     Serial.println("   [q stop, d dump]");
@@ -931,7 +977,10 @@ static void jig_print_target(const JigTarget &target)
         Serial.print(static_cast<int>(target.piece) + 1);
         Serial.print(" (");
         Serial.print(jig_orientation_hint(target.orient));
-        Serial.println("): keep the marked edge, walk it around the four corners");
+        Serial.println("): keep the marked edge, hold it still to start");
+        Serial.print("            then walk it around the four corners for ");
+        Serial.print(JIG_PLAY_WINDOW_MS / 1000);
+        Serial.println(" s");
         break;
     }
     }
@@ -1025,6 +1074,65 @@ static bool jig_piece_deviation(uint8_t type, uint8_t piece, int32_t centre, int
 
     deviation = best;
     return any;
+}
+
+/* Best marked orientation of one piece: the pose whose deviation sits
+ * closest to the piece's own representative deviation, the same choice the
+ * analysis prints with the edge to paint. The play walks the piece in that
+ * pose, so the position variance is measured in the pose the game uses */
+static uint8_t jig_best_orient(uint8_t type, uint8_t piece)
+{
+    int32_t all[JIG_PIECES_PER_TYPE * JIG_ORIENT_COUNT] = {};
+    uint8_t count                                       = 0;
+
+    for (uint8_t other = 0; other < JIG_PIECES_PER_TYPE; ++other)
+    {
+        for (uint8_t orient = 0; orient < JIG_ORIENT_COUNT; ++orient)
+        {
+            const JigCapture *capture =
+                jig_find(JigKind::Census, type, other, orient, JIG_REFERENCE_SLOT);
+            if (capture != nullptr)
+            {
+                all[count++] = jig_deviation(capture);
+            }
+        }
+    }
+    if (count == 0)
+    {
+        return 0;
+    }
+
+    jig_sort(all, count);
+    const int32_t centre = jig_median(all, count);
+
+    int32_t dev = 0;
+    if (!jig_piece_deviation(type, piece, centre, dev))
+    {
+        return 0;
+    }
+
+    uint8_t best    = 0;
+    int32_t bestGap = 0;
+    bool known      = false;
+
+    for (uint8_t orient = 0; orient < JIG_ORIENT_COUNT; ++orient)
+    {
+        const JigCapture *capture =
+            jig_find(JigKind::Census, type, piece, orient, JIG_REFERENCE_SLOT);
+        if (capture == nullptr)
+        {
+            continue;
+        }
+        const int32_t gap = jig_gap(jig_deviation(capture), dev);
+        if (!known || gap < bestGap)
+        {
+            best    = orient;
+            bestGap = gap;
+            known   = true;
+        }
+    }
+
+    return best;
 }
 
 static void jig_analyse_pieces(JigTypeStats *stats)
@@ -1849,6 +1957,7 @@ void jig_clear_captures()
     skip_count    = 0;
     analysis_done = false;
     has_captured  = false;
+    jig_play_reset();
     for (uint8_t slot = 0; slot < JIG_SLOT_COUNT; ++slot)
     {
         ref_known[slot] = false;
@@ -2131,12 +2240,107 @@ void jig_poll()
         idle_rejects    = 0;
         unchanged_polls = 0;
         jig_plateau_reset();
+        jig_play_reset();
     }
 
     int16_t mean = 0;
     if (!jig_read_slot(target.slot, mean))
     {
         Serial.println("   read FAIL, retrying");
+        return;
+    }
+
+    if (target.kind == JigKind::Play)
+    {
+        const uint16_t ref = jig_ref_for(target.slot);
+        if (ref == 0)
+        {
+            Serial.println("   no idle reference for this slot, redo it with k<slot>");
+            return;
+        }
+
+        const bool present = jig_gap(mean, ref) >= static_cast<int32_t>(JIG_PRESENT_DELTA);
+
+        if (!play_active)
+        {
+            /* The window starts from a settled reading, not from the piece
+             * still being put down: after the gain the operator has to turn
+             * it to its marked pose, and that rotation must not land in the
+             * spread */
+            if (!present)
+            {
+                jig_plateau_reset();
+                return;
+            }
+            jig_plateau_add(mean);
+            if (!jig_plateau_stable())
+            {
+                return;
+            }
+            play_active      = true;
+            play_left_hinted = false;
+            play_start_ms    = millis();
+            play_min         = mean;
+            play_max         = mean;
+            play_sum         = mean;
+            play_samples     = 1;
+            play_slot        = target.slot;
+            jig_plateau_reset();
+            Serial.print("   window open: walk it around the four corners for ");
+            Serial.print(JIG_PLAY_WINDOW_MS / 1000);
+            Serial.println(" s");
+            return;
+        }
+
+        if (play_slot != target.slot)
+        {
+            jig_play_reset();
+            return;
+        }
+
+        if (!present)
+        {
+            if (!play_left_hinted)
+            {
+                play_left_hinted = true;
+                Serial.println("   piece left the slot: the window restarts when it is back");
+            }
+            jig_play_reset();
+            return;
+        }
+
+        play_min = mean < play_min ? mean : play_min;
+        play_max = mean > play_max ? mean : play_max;
+        play_sum += mean;
+        ++play_samples;
+
+        if ((millis() - play_start_ms) < JIG_PLAY_WINDOW_MS)
+        {
+            return;
+        }
+
+        const int16_t value   = static_cast<int16_t>(play_sum / play_samples);
+        const uint16_t spread = static_cast<uint16_t>(play_max - play_min);
+
+        jig_record(JigKind::Play, target.type, target.piece, target.orient, target.slot, value, ref,
+                   spread);
+
+        Serial.print("   play mean ");
+        Serial.print(value);
+        Serial.print(" spread ");
+        Serial.print(spread);
+        Serial.print(" over ");
+        Serial.print(play_samples);
+        Serial.println(" samples");
+
+        has_captured    = true;
+        captured_value  = value;
+        captured_slot   = target.slot;
+        unchanged_polls = 0;
+        capture_now     = false;
+        target_printed  = false;
+        jig_play_reset();
+        jig_plateau_reset();
         return;
     }
 
