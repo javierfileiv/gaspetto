@@ -138,9 +138,14 @@ constexpr int32_t JIG_GAIN_SPREAD_PERMILLE = 300;
  * cube of the distance, so the error is proportional to the deviation, not a
  * fixed count. The 120 comes from the 588-count spread measured over four
  * orientations on a piece reading about 2700: that spread is the full width,
- * so half of it is about 11 %. Replace it with the 8-placement measurement
- * once it is done: four orientations at a fixed position, two positions */
+ * so half of it is about 11 %. It stays the floor and the fallback once each
+ * slot measures its own play: a short walk must not make the bands thinner
+ * than they are today */
 constexpr int32_t JIG_PLAY_PERMILLE = 120;
+
+/* Four seconds to touch the four corners and come back: three is too short to
+ * cover the slot without rushing, which would understate the spread */
+constexpr uint16_t JIG_PLAY_WINDOW_MS = 4000;
 
 /* Empty class half width: twice the rail wander measured on the bench, which
  * is the whole reason the empty band needs to be wider than a few counts */
@@ -161,15 +166,17 @@ constexpr int32_t JIG_SUSPECT_PERMILLE = 200;
 
 constexpr uint16_t JIG_ROUND_STEP = 5;
 
-/* Room for the whole campaign plus redoes: repeating a placement replaces
- * the capture it supersedes */
-constexpr uint16_t JIG_MAX_CAPTURES = 240;
+/* Room for the whole campaign plus redoes: 80 census poses, 20 idles, 20
+ * gains and 20 plays, and repeating a placement replaces the capture it
+ * supersedes */
+constexpr uint16_t JIG_MAX_CAPTURES = 280;
 
 enum class JigKind : uint8_t
 {
-    Idle,   /* idle level of a slot: the reference every deviation uses */
-    Census, /* one piece, one orientation, in the reference slot */
-    Gain,   /* the reference piece in one slot: the slot's gain */
+    Idle,     /* idle level of a slot: the reference every deviation uses */
+    Census,   /* one piece, one orientation, in the reference slot */
+    Gain,     /* the reference piece in one slot: the slot's gain */
+    Play = 4, /* the reference piece walked in one slot: position spread */
 };
 
 struct JigCapture
@@ -181,6 +188,7 @@ struct JigCapture
     uint8_t slot;
     int16_t mean;
     uint16_t ref;
+    uint16_t spread; /* max - min over a play, 0 for every other kind */
 };
 
 struct JigTarget
@@ -288,7 +296,7 @@ static const JigCapture *jig_find(JigKind kind, uint8_t type, uint8_t piece, uin
 }
 
 static void jig_record(JigKind kind, uint8_t type, uint8_t piece, uint8_t orient, uint8_t slot,
-                       int16_t mean, uint16_t ref)
+                       int16_t mean, uint16_t ref, uint16_t spread)
 {
     if (capture_count >= JIG_MAX_CAPTURES)
     {
@@ -304,6 +312,7 @@ static void jig_record(JigKind kind, uint8_t type, uint8_t piece, uint8_t orient
     capture.slot        = slot;
     capture.mean        = mean;
     capture.ref         = ref;
+    capture.spread      = spread;
 
     if (kind == JigKind::Idle)
     {
@@ -436,7 +445,7 @@ static uint16_t jig_store_read_u16(uint16_t position)
  * and byte 5 carries the target kind a write-off applies to */
 static void jig_store_write_record(uint16_t index, uint8_t kind, uint8_t type, uint8_t piece,
                                    uint8_t orient, uint8_t slot, uint8_t extra, int16_t mean,
-                                   uint16_t ref)
+                                   uint16_t ref, uint16_t spread)
 {
     const uint16_t base = static_cast<uint16_t>(JIG_STORE_HEADER + index * JIG_STORE_RECORD_SIZE);
 
@@ -448,7 +457,7 @@ static void jig_store_write_record(uint16_t index, uint8_t kind, uint8_t type, u
     jig_store_write_u8(static_cast<uint16_t>(base + 5), extra);
     jig_store_write_u16(static_cast<uint16_t>(base + 6), static_cast<uint16_t>(mean));
     jig_store_write_u16(static_cast<uint16_t>(base + 8), ref);
-    jig_store_write_u16(static_cast<uint16_t>(base + 10), 0);
+    jig_store_write_u16(static_cast<uint16_t>(base + 10), spread);
 }
 
 static void jig_store_save()
@@ -471,20 +480,20 @@ static void jig_store_save()
         const JigCapture &capture = captures[captureIndex];
         jig_store_write_record(index++, static_cast<uint8_t>(capture.kind), capture.type,
                                capture.piece, capture.orient, capture.slot, 0, capture.mean,
-                               capture.ref);
+                               capture.ref, capture.spread);
     }
     for (uint8_t skipIndex = 0; skipIndex < skip_count && index < JIG_STORE_CAPACITY; ++skipIndex)
     {
         const JigSkip &skip = skips[skipIndex];
         jig_store_write_record(index++, JIG_STORE_KIND_SKIP, skip.type, skip.piece, skip.orient,
-                               skip.slot, static_cast<uint8_t>(skip.kind), 0, 0);
+                               skip.slot, static_cast<uint8_t>(skip.kind), 0, 0, 0);
     }
 
     /* Blank the rest of the journal: a shorter save must not leave the tail
      * of a longer one behind, since the count alone would not catch it */
     for (; index < JIG_STORE_CAPACITY; ++index)
     {
-        jig_store_write_record(index, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0);
+        jig_store_write_record(index, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0);
     }
 
     eeprom_buffer_flush();
@@ -550,7 +559,7 @@ static void jig_store_load()
                          jig_store_read_u8(static_cast<uint16_t>(base + 3)),
                          jig_store_read_u8(static_cast<uint16_t>(base + 4)));
         }
-        else if (kind <= 2)
+        else if (kind <= 4)
         {
             jig_record(static_cast<JigKind>(kind),
                        jig_store_read_u8(static_cast<uint16_t>(base + 1)),
@@ -558,7 +567,8 @@ static void jig_store_load()
                        jig_store_read_u8(static_cast<uint16_t>(base + 3)),
                        jig_store_read_u8(static_cast<uint16_t>(base + 4)),
                        static_cast<int16_t>(jig_store_read_u16(static_cast<uint16_t>(base + 6))),
-                       jig_store_read_u16(static_cast<uint16_t>(base + 8)));
+                       jig_store_read_u16(static_cast<uint16_t>(base + 8)),
+                       jig_store_read_u16(static_cast<uint16_t>(base + 10)));
         }
     }
     store_loading = false;
@@ -907,6 +917,21 @@ static void jig_print_target(const JigTarget &target)
         Serial.print(", piece ");
         Serial.print(static_cast<int>(target.piece) + 1);
         Serial.println(" (text readable)");
+        break;
+    }
+
+    case JigKind::Play: {
+        Serial.print("   [play] slot ");
+        Serial.print(static_cast<int>(target.slot) + 1);
+        Serial.print('/');
+        Serial.print(JIG_SLOT_COUNT);
+        Serial.print(": ");
+        Serial.print(JIG_TYPE_HINTS[0]);
+        Serial.print(", piece ");
+        Serial.print(static_cast<int>(target.piece) + 1);
+        Serial.print(" (");
+        Serial.print(jig_orientation_hint(target.orient));
+        Serial.println("): keep the marked edge, walk it around the four corners");
         break;
     }
     }
@@ -1747,6 +1772,18 @@ void jig_dump_captures()
             Serial.print(" ref ");
             Serial.println(capture.ref);
             break;
+        case JigKind::Play:
+            Serial.print("  play   slot ");
+            Serial.print(static_cast<int>(capture.slot) + 1);
+            Serial.print(" piece ");
+            Serial.print(static_cast<int>(capture.piece) + 1);
+            Serial.print(" orient ");
+            Serial.print(static_cast<int>(capture.orient) + 1);
+            Serial.print(" spread ");
+            Serial.print(capture.spread);
+            Serial.print(" mean ");
+            Serial.println(capture.mean);
+            break;
         }
     }
 }
@@ -1989,6 +2026,12 @@ static void jig_undo_last()
         Serial.print(", piece ");
         Serial.println(static_cast<int>(last.piece) + 1);
         break;
+    case JigKind::Play:
+        Serial.print("play of slot ");
+        Serial.print(static_cast<int>(last.slot) + 1);
+        Serial.print(", piece ");
+        Serial.println(static_cast<int>(last.piece) + 1);
+        break;
     }
 
     if (last.kind == JigKind::Census)
@@ -2139,7 +2182,7 @@ void jig_poll()
 
         const int16_t value = jig_plateau_mean();
         jig_record(JigKind::Idle, target.type, 0, 0, target.slot, value,
-                   static_cast<uint16_t>(value));
+                   static_cast<uint16_t>(value), 0);
         Serial.print("   idle measured: ");
         Serial.println(value);
 
@@ -2206,7 +2249,7 @@ void jig_poll()
     const int16_t value    = jig_plateau_mean();
     const int32_t captured = static_cast<int32_t>(value) - static_cast<int32_t>(ref);
 
-    jig_record(target.kind, target.type, target.piece, target.orient, target.slot, value, ref);
+    jig_record(target.kind, target.type, target.piece, target.orient, target.slot, value, ref, 0);
 
     Serial.print("   captured ");
     Serial.print(target.kind == JigKind::Census ? "census" : "gain");
