@@ -133,27 +133,22 @@ last resort.
 
 ## The serial link tool
 
-`tools/gaspetto_link.py` is the PC side of the radio link. With no option it is
-a plain console on the port, like `tio`: it does not reset the board and does
-not send anything. `Ctrl-]` leaves.
+`tools/gaspetto_link.py` is the PC side of the radio link. It attaches to the
+NrfLink or the box, streams the car image over the radio, or flashes the box
+itself through its serial DFU command.
 
 ```bash
 ./tools/gaspetto_link.py --port /dev/ttyUSB0   # NrfLink console
 ./tools/gaspetto_link.py --port /dev/ttyACM0   # box console
+./tools/gaspetto_link.py --ota                 # car firmware over the radio
+./tools/gaspetto_link.py --box                 # box firmware over USB DFU
 ```
 
-With `--ota` it rebuilds the car firmware, streams it over the radio through
-the relay on the port, the NrfLink or the GBox, and then stays on the console,
-so the car's boot lines can be watched without opening another terminal. `--no-build` sends the binary
-already built in `GCar_pio/.pio/build/gcar/`, and `--logs N` reads the port for
-N seconds and leaves instead of handing the console over. `GASPETTO_LINK_PORT`
-overrides the default port; the older `GCAR_NRF_PORT` still works.
-
-With `--box` (or `--dfu`) the tool flashes the box itself: it rebuilds
-`GBox_pio`, sends `dfu` on the box's serial port, waits for the `0483:df11`
-device, then runs `dfu-util`. The box enters the STM32 ROM bootloader on that
-serial command, so no tio session is needed. `--no-build` sends the box binary
-already built in `GBox_pio/.pio/build/blackpill_f411ce/`.
+On the box CDC, `Ctrl-T` then `b` or `h` builds and flashes the GBox or the
+`hw_test` bench and returns to the same console. See
+[tools/gaspetto_link.md](tools/gaspetto_link.md) for the modes, options,
+environment variables and the transfer details. `GASPETTO_LINK_PORT` overrides
+the default port; the older `GCAR_NRF_PORT` still works.
 
 ### Memory layout
 
