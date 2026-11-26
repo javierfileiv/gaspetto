@@ -25,6 +25,10 @@ constexpr uint32_t kTelemetryPeriodMs = 500;
 constexpr uint32_t kMovementDurationMs = 3000;
 constexpr uint8_t kProgramCapacity = BOX_MAX_EXECUTED_COMMANDS;
 
+/* After an accepted image the car resets and logs on _box_: keep the box mode
+ * for the window the PC keeps the port open, then give the mode back */
+constexpr uint32_t kPostOtaModeDelayMs = 15000;
+
 RF24 radio(NRF24_CE, NRF24_CSN);
 
 uint8_t gMode = kModeCar;
@@ -77,6 +81,7 @@ void sendCarLog();
 void sendDfuRequest();
 void sendIrqTest();
 void drainRadio();
+void otaService();
 void drainLogFragment(uint8_t pipe, const uint8_t *payload);
 void displayTelemetry(const TelemetryPacket &t);
 void displayCommandPacket(const CommandPacket &pkt);
@@ -450,6 +455,62 @@ void respondVersion()
     strncpy(answer.version, "nrf-link", sizeof(answer.version) - 1);
 
     radio_send(radio, &answer, sizeof(answer), kTxTimeoutMs);
+}
+
+/* NrfLink-specific: the tool has modes, the box does not. The relay itself is
+ * shared; this only picks the box mode for the transfer and gives the
+ * operator's mode back afterwards */
+void runOtaStream()
+{
+    const uint8_t entryMode = gMode;
+
+    if (gMode != kModeBox) {
+        setMode(kModeBox);
+    }
+
+    const bool carRestarts = ota_run_stream(radio, drainLogFragment, nullptr);
+
+    if (entryMode == kModeBox) {
+        return;
+    }
+
+    if (carRestarts) {
+        gPendingMode = entryMode;
+        gPendingModeAt = millis();
+    } else {
+        setMode(entryMode);
+    }
+}
+
+void runOtaSelfTest()
+{
+    const uint8_t entryMode = gMode;
+
+    if (gMode != kModeBox) {
+        setMode(kModeBox);
+    }
+
+    ota_run_self_test(radio, nullptr);
+
+    if (entryMode != kModeBox) {
+        setMode(entryMode);
+    }
+}
+
+/* Called from the loop: once the window that reads the car's boot lines is
+ * over, put the tool back in the mode the operator had */
+void otaService()
+{
+    if (gPendingMode == 0 || (millis() - gPendingModeAt) < kPostOtaModeDelayMs) {
+        return;
+    }
+
+    const uint8_t mode = gPendingMode;
+
+    gPendingMode = 0;
+    Serial.print(F("[ota] log window over, back to mode "));
+    Serial.println(mode);
+    setMode(mode);
 }
 
 void displayCommandPacket(const CommandPacket &pkt)

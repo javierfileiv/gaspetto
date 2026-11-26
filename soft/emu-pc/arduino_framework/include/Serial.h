@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <iostream>
 #include <mutex>
 #include <queue>
@@ -48,6 +49,18 @@ public:
     {
         print(data, base);
         std::cout << std::endl;
+    }
+
+    /* Arduino's Print::write sends a raw byte, which the OTA control codes
+     * need: print() would format it as text */
+    void write(uint8_t value)
+    {
+        std::cout.put(static_cast<char>(value));
+    }
+
+    void write(const uint8_t *buffer, std::size_t size)
+    {
+        std::cout.write(reinterpret_cast<const char *>(buffer), size);
     }
 
     /*  Overload for no-argument println (just a newline). */

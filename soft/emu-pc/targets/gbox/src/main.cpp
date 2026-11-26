@@ -12,6 +12,8 @@
 #include "WireVersion.h"
 #include "config_radio.h"
 #include "dfu_bootloader.h"
+#include "led_strip.h"
+#include "ota.h"
 #include "pin_definitions.h"
 
 #include <atomic>
@@ -87,6 +89,68 @@ bool commandEqualsIgnoreCase(const char *lhs, const char *rhs)
     return *lhs == '\0' && *rhs == '\0';
 }
 
+/* The relay blocks the loop, so its tick is what keeps the strip alive: a
+ * progress bar in blue, filled from the bottom up, with a pulsing head. It
+ * also runs during the two seconds the car erases its staging sector */
+void otaLedTick(uint32_t received, uint32_t total)
+{
+    constexpr uint32_t kPaintMs = 100;
+    static uint32_t lastMs = 0;
+    const uint32_t now = millis();
+
+    if ((now - lastMs) < kPaintMs) {
+        return;
+    }
+    lastMs = now;
+
+    const bool pulse = ((now / 250U) % 2U) == 0U;
+
+    led_strip_fill(0, 0, 0);
+
+    if (total == 0) {
+        /* Header not parsed yet: one pulsing pixel says the relay is alive */
+        led_strip_set(2, 0, 0, pulse ? 140 : 30);
+        led_strip_show();
+        return;
+    }
+
+    uint32_t filled = (received * LED_STRIP_COUNT) / total;
+    if (filled > LED_STRIP_COUNT) {
+        filled = LED_STRIP_COUNT;
+    }
+
+    for (uint32_t i = 0; i < filled; ++i) {
+        led_strip_set(static_cast<uint16_t>(LED_STRIP_COUNT - 1U - i), 0, 0, 120);
+    }
+
+    if (filled < LED_STRIP_COUNT) {
+        led_strip_set(static_cast<uint16_t>(LED_STRIP_COUNT - 1U - filled), 0, 0, pulse ? 180 : 40);
+    }
+
+    led_strip_show();
+}
+
+/* The car's own lines keep arriving during the transfer; the relay hands them
+ * to the controller, which reassembles and prefixes them like the rest */
+void otaLogSink(uint8_t pipe, const uint8_t *payload)
+{
+    radioController.printLogFragment(pipe, payload);
+}
+
+void runOtaRelay()
+{
+    LOGLN("OTA relay: the port is an image stream now.");
+    Serial.flush();
+    radioController.setQuiet(false);
+
+    const bool accepted = ota_run_stream(radio, otaLogSink, otaLedTick);
+
+    LOGLN(accepted ? "OTA relay: image accepted, the car restarts." :
+                     "OTA relay: image not accepted.");
+    led_strip_fill(0, 0, 0);
+    led_strip_show();
+}
+
 void handleUsbMaintenanceCommands()
 {
     static char commandBuffer[kUsbCommandBufferSize] = {};
@@ -97,6 +161,13 @@ void handleUsbMaintenanceCommands()
         const int rawValue = Serial.read();
         if (rawValue < 0) {
             break;
+        }
+
+        /* The OTA script opens with a raw 0x01: hand the port to the relay
+         * before line parsing, and let it read the header and the image */
+        if (rawValue == static_cast<int>(kOtaStart) && commandLength == 0) {
+            runOtaRelay();
+            continue;
         }
 
         const char currentChar = static_cast<char>(rawValue);
@@ -176,6 +247,7 @@ void handleUsbMaintenanceCommands()
                            commandEqualsIgnoreCase(command, "?")) {
                     LOGLN("USB commands: dfu (d), reset (r), help (h, ?), ver (v), car (c), "
                           "idle (i), irq (q)");
+                    LOGLN("OTA: send a 0x01 byte then the image, the port becomes the relay");
                 } else {
                     LOG("Unknown USB command: ");
                     LOGLN(command);

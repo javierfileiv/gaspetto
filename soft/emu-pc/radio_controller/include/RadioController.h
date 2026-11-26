@@ -71,6 +71,14 @@ public:
      * not disturb another link on the bench; false listens again */
     void setQuiet(bool quiet);
 
+    /** printLogFragment(): reassemble one fragment received while the OTA
+     * relay owns the radio; the pipe is not needed by the box */
+    void printLogFragment(uint8_t pipe, const uint8_t *payload)
+    {
+        (void)pipe;
+        handleLogFragment(payload);
+    }
+
     /** irqEdgeCount(): falling edges seen on the module's IRQ line since
      * init, 0 when the target has no IRQ pin wired */
     uint32_t irqEdgeCount() const;
