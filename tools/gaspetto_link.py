@@ -1,10 +1,17 @@
 #!/usr/bin/env python3
 """
-Talk to the relay board (NrfLink or GBox) on its serial port.
+Talk to the relay board (NrfLink or GBox) or to the box itself on its serial
+port.
 
-With no --ota this is a plain console, like tio. With --ota it builds the car
-firmware, sends it over the radio through whichever relay is on the port, and
-then stays on the console.
+Three modes:
+  - no option: a console, like tio. On the box CDC, Ctrl-T then b/h builds
+    and flashes the GBox or the hw-test bench, then returns to the console.
+  - --ota: build the car firmware and stream it over the radio through the
+    relay on the port.
+  - --box (or --dfu): build the box firmware, ask its serial shell to enter
+    the ROM bootloader, then flash it with dfu-util.
+  - --hw-test: same for the arduino_box_hw_test bench firmware. One `D`
+    command enters DFU on both shells.
 
 The car has no USB command channel, so the image travels over the nRF24 link:
 The relay turns a binary stream from its serial port into OTA packets. The stream
@@ -61,11 +68,15 @@ LEGACY_PORT_ENV = "GCAR_NRF_PORT"
 LINK_PORT_DEFAULT = "/dev/serial/by-id/usb-STMicroelectronics_BLACKPILL_F411CE_CDC_in_FS_Mode_337533823134-if00"
 GCAR_ENV = "gcar"
 GBOX_ENV = "blackpill_f411ce"
+HWTEST_ENV = "arduino_box_hw_test"
 # The box jumps to the STM32 ROM bootloader and re-enumerates as this device;
 # the application lives at the start of the flash, under the ROM's own layout
 DFU_VID = "0483"
 DFU_PID = "df11"
 DFU_TIMEOUT = 10.0
+# The box reboots after dfu-util leaves: the CDC port needs a moment to come
+# back before the console can attach to the new firmware
+CONSOLE_PORT_TIMEOUT = 20.0
 GBOX_APP_ADDRESS = "0x08000000"
 
 
@@ -82,12 +93,20 @@ def _gbox_project():
     return os.path.join(_root(), "soft", "pio", "GBox_pio")
 
 
+def _hwtest_project():
+    return os.path.join(_root(), "soft", "pio", "arduino_box_hw_test")
+
+
 def _default_firmware():
     return os.path.join(_gcar_project(), ".pio", "build", GCAR_ENV, "firmware.bin")
 
 
 def _default_gbox_firmware():
     return os.path.join(_gbox_project(), ".pio", "build", GBOX_ENV, "firmware.bin")
+
+
+def _default_hwtest_firmware():
+    return os.path.join(_hwtest_project(), ".pio", "build", HWTEST_ENV, "firmware.bin")
 
 
 def _find_pio():
@@ -124,6 +143,10 @@ def _build_gbox():
     return _build_project(_gbox_project(), GBOX_ENV, "box", _default_gbox_firmware())
 
 
+def _build_hwtest():
+    return _build_project(_hwtest_project(), HWTEST_ENV, "hw-test", _default_hwtest_firmware())
+
+
 def _dfu_device_present():
     try:
         out = subprocess.check_output(["dfu-util", "-l"], stderr=subprocess.STDOUT, text=True)
@@ -133,8 +156,10 @@ def _dfu_device_present():
 
 
 def _request_box_dfu(port):
-    """The box shell listens for a line, so the command travels as text; the
-    command is the same `dfu` an operator types in tio"""
+    """One trigger covers both firmwares: the production GBox shell compares
+    its `d` command case-insensitively, and the hw-test bench reads the same
+    `D` as a single key. The newline is harmless on the bench and terminates
+    the line on the production shell"""
     try:
         fd = _open_port(port, reset=False)
     except (OSError, termios.error) as error:
@@ -143,7 +168,7 @@ def _request_box_dfu(port):
 
     try:
         print(f"[box] Asking {port} to enter DFU ...", flush=True)
-        _write_all(fd, b"dfu\n")
+        _write_all(fd, b"D\n")
         time.sleep(0.3)
         # Show the box's echo, then let it jump: the port disappears on the
         # ROM side and dfu-util takes over
@@ -188,9 +213,9 @@ def _flash_box(firmware):
     return subprocess.call(cmd)
 
 
-def _flash_box_mode(port, firmware, build):
+def _flash_box_mode(port, firmware, build, build_function):
     if build:
-        code = _build_gbox()
+        code = build_function()
         if code != 0:
             return code
 
@@ -345,7 +370,7 @@ def _show_logs(fd, seconds):
         sys.stdout.flush()
 
 
-def _stay_attached(fd, echo=True):
+def _stay_attached(fd, echo=True, allow_flash=False):
     """Hand the console over to the relay once the image is sent.
 
     The port stays open, so the board is not reset again and every key reaches
@@ -354,12 +379,16 @@ def _stay_attached(fd, echo=True):
     bytes between them.
 
     The terminal is put in cbreak mode so one key is enough, as on the tool's
-    own console. Ctrl-] leaves.
+    own console. Ctrl-] leaves. On a box port, Ctrl-T opens a small flash menu:
+    b asks for GBox, h asks for the hw-test bench. The caller closes the port,
+    flashes, waits for it to come back and attaches again.
     """
     stdin_fd = sys.stdin.fileno()
     saved = termios.tcgetattr(stdin_fd)
     tty.setcbreak(stdin_fd)
-    print("[link] Console attached: type, Ctrl-] to leave.", flush=True)
+    hint = ", Ctrl-T then b/h to flash" if allow_flash else ""
+    print(f"[link] Console attached: type, Ctrl-] to leave{hint}.", flush=True)
+    menu = False
 
     try:
         while True:
@@ -373,7 +402,7 @@ def _stay_attached(fd, echo=True):
                 if data is not None:
                     if not data:
                         print("\n[link] The port closed.", flush=True)
-                        return
+                        return "exit"
                     sys.stdout.write(data.decode(errors="ignore"))
                     sys.stdout.flush()
 
@@ -383,26 +412,116 @@ def _stay_attached(fd, echo=True):
                 except BlockingIOError:
                     continue
                 if not typed:
-                    return
+                    return "exit"
 
                 leaving = b"\x1d" in typed
                 if leaving:
                     typed = typed.split(b"\x1d", 1)[0]
 
-                if typed:
+                outgoing = bytearray()
+                action = None
+                for value in typed:
+                    if menu:
+                        menu = False
+                        if value in (ord("b"), ord("B")):
+                            action = "flash:box"
+                            break
+                        if value in (ord("h"), ord("H")):
+                            action = "flash:hwtest"
+                            break
+                        print("[link] Flash cancelled.", flush=True)
+                        continue
+                    if allow_flash and value == 0x14:  # Ctrl-T
+                        menu = True
+                        print("\n[link] Flash: b = GBox, h = hw_test, any other key cancels",
+                              flush=True)
+                        continue
+                    outgoing.append(value)
+
+                if outgoing:
                     # The tool does not echo, and the terminal no longer does:
                     # show the keys so a silent command is still visible. The
                     # box shell echoes on its own, so its echo is left off
                     if echo:
-                        sys.stdout.write("".join(ch for ch in typed.decode(errors="ignore")
-                                                 if ch.isprintable()))
+                        text = bytes(outgoing).decode(errors="ignore")
+                        sys.stdout.write("".join(ch for ch in text if ch.isprintable()))
                         sys.stdout.flush()
-                    _write_all(fd, typed)
+                    _write_all(fd, bytes(outgoing))
 
+                if action is not None:
+                    return action
                 if leaving:
-                    return
+                    return "exit"
     finally:
         termios.tcsetattr(stdin_fd, termios.TCSADRAIN, saved)
+
+
+def _is_box_port(port):
+    """The DFU trigger only makes sense on the box CDC, not on the NrfLink's
+    USB-serial bridge"""
+    return "ttyACM" in os.path.realpath(port)
+
+
+def _wait_for_port(port, timeout=CONSOLE_PORT_TIMEOUT):
+    deadline = time.time() + timeout
+
+    while time.time() < deadline:
+        if os.path.exists(port):
+            try:
+                fd = _open_port(port, reset=False)
+                os.close(fd)
+                return True
+            except (OSError, termios.error):
+                pass
+        time.sleep(0.5)
+
+    return False
+
+
+def _console_session(port, echo, allow_flash, build):
+    """Keep the tio-like console alive across a flash: close the port, build
+    and flash the chosen target, wait for the CDC device to come back, then
+    attach again to whichever firmware is now running"""
+    while True:
+        try:
+            fd = _open_port(port, reset=False)
+        except OSError as error:
+            print(f"[link] Could not open {port}: {error}")
+            return 1
+
+        hint = ", Ctrl-T then b/h to flash" if allow_flash else ""
+        print(f"[link] {port} open, Ctrl-] to leave{hint}", flush=True)
+
+        try:
+            action = _stay_attached(fd, echo, allow_flash)
+        except KeyboardInterrupt:
+            print()
+            action = "exit"
+        finally:
+            os.close(fd)
+
+        if action == "exit":
+            return 0
+
+        if action == "flash:box":
+            label = "GBox"
+            firmware = _default_gbox_firmware()
+            build_function = _build_gbox
+        else:
+            label = "hw_test"
+            firmware = _default_hwtest_firmware()
+            build_function = _build_hwtest
+
+        print(f"\n[link] Flashing {label} ...", flush=True)
+        code = _flash_box_mode(port, firmware, build, build_function)
+        if code != 0:
+            print("[link] Flash failed; waiting for the port to come back ...", flush=True)
+
+        if not _wait_for_port(port):
+            print("[link] The port did not come back; leaving.")
+            return 1
+
+        print("[link] Port back, console resumes.", flush=True)
 
 
 def _image_payload(image):
@@ -520,19 +639,25 @@ def _stream(fd, payload):
 
 
 def _usage():
-    print("usage: gaspetto_link.py [--ota | --box] [--no-build] [--port <port>] [--logs N]")
-    print("                        [--no-stay] [--echo|--no-echo] [firmware.bin]")
-    print("       no option: attach to the port like tio, Ctrl-] to leave")
+    print("usage: gaspetto_link.py [--ota | --box | --hw-test] [--no-build]")
+    print("                        [--port <port>] [--logs N] [--no-stay]")
+    print("                        [--echo|--no-echo] [firmware.bin]")
+    print("       no option: attach to the port like tio, Ctrl-] to leave;")
+    print("                  Ctrl-T then b/h flashes GBox or hw_test")
     print("       --ota: rebuild the car firmware, send it, then stay on the console")
-    print("       --box (--dfu): rebuild the box firmware, ask its serial 'dfu' command,")
+    print("       --box (--dfu): rebuild the box firmware, ask its shell for DFU,")
     print("                      then flash it with dfu-util")
-    print("       --no-build: with --ota or --box, use the binary already in the build")
+    print("       --hw-test: same for the arduino_box_hw_test bench firmware")
+    print("       the DFU request is 'D' on both shells")
+    print("       --no-build: with --ota, --box, --hw-test or the console menu,")
+    print("                   use the binary already built")
     print("       --logs N: read the port for N seconds and leave, no hand-off")
     print("       --no-stay: with --ota, use the log window instead of the console")
     print("       --echo / --no-echo: force or suppress the local echo;")
     print("                 a ttyACM target (the box) defaults to no local echo")
     print(f"       default car firmware: {_default_firmware()}")
     print(f"       default box firmware: {_default_gbox_firmware()}")
+    print(f"       default hw-test firmware: {_default_hwtest_firmware()}")
     print(f"       default port: {LINK_PORT_DEFAULT}")
 
 
@@ -542,9 +667,10 @@ def _main(argv):
         return 0
 
     ota = "--ota" in argv
-    box = "--box" in argv or "--dfu" in argv
+    hw_test = "--hw-test" in argv
+    box = "--box" in argv or "--dfu" in argv or hw_test
     if ota and box:
-        print("[link] --ota flashes the car, --box flashes the box: pick one")
+        print("[link] --ota flashes the car, --box/--hw-test flashes a board: pick one")
         return 1
 
     port = None
@@ -572,7 +698,13 @@ def _main(argv):
         echo = False
 
     if box:
-        firmware = _default_gbox_firmware()
+        if hw_test:
+            firmware = _default_hwtest_firmware()
+            build_function = _build_hwtest
+        else:
+            firmware = _default_gbox_firmware()
+            build_function = _build_gbox
+
         build = "--no-build" not in argv
 
         if explicit:
@@ -588,7 +720,7 @@ def _main(argv):
         else:
             port = port or "(already in DFU)"
 
-        return _flash_box_mode(port, firmware, build)
+        return _flash_box_mode(port, firmware, build, build_function)
 
     port = port or _resolve_port()
     if port is None:
@@ -598,27 +730,30 @@ def _main(argv):
         echo = _remote_echoes(port)
 
     if not ota:
-        # Plain console: the port is opened without a reset, so the board's
-        # current output is not thrown away, and nothing is built or sent
-        try:
-            fd = _open_port(port, reset=False)
-        except OSError as error:
-            print(f"[link] Could not open {port}: {error}")
-            return 1
+        # A timed log window stays one-shot: no keys, no flash menu
+        if "--logs" in argv or not (sys.stdin.isatty() and sys.stdout.isatty()):
+            try:
+                fd = _open_port(port, reset=False)
+            except OSError as error:
+                print(f"[link] Could not open {port}: {error}")
+                return 1
 
-        print(f"[link] {port} open, Ctrl-] to leave", flush=True)
-        try:
-            if "--logs" in argv:
+            print(f"[link] {port} open, reading for {log_seconds:g} s", flush=True)
+            try:
                 _show_logs(fd, log_seconds)
-            elif sys.stdin.isatty() and sys.stdout.isatty():
-                _stay_attached(fd, echo)
-            else:
-                _show_logs(fd, log_seconds)
-        except KeyboardInterrupt:
-            print()
-        finally:
-            os.close(fd)
-        return 0
+            except KeyboardInterrupt:
+                print()
+            finally:
+                os.close(fd)
+            return 0
+
+        # Interactive console: on the box CDC, Ctrl-T then b/h flashes the
+        # GBox or the hw-test bench and comes back to this same console
+        allow_flash = _is_box_port(port)
+        if not allow_flash:
+            print("[link] The console port is not the box CDC; flash keys are disabled.",
+                  flush=True)
+        return _console_session(port, echo, allow_flash, "--no-build" not in argv)
 
     firmware = _default_firmware()
 
