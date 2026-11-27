@@ -273,6 +273,11 @@ static JigTarget shown_target = {};
 static bool analysis_done    = false;
 static bool campaign_printed = false;
 
+/* End of the walk: the last auto-save is up to three placements behind, so
+ * the operator decides whether to write the tail before the analysis */
+static bool save_asked   = false;
+static bool save_pending = false;
+
 /* Consecutive refused idle readings, only to explain the wait */
 static uint8_t idle_rejects = 0;
 
@@ -343,6 +348,9 @@ static void jig_record(JigKind kind, uint8_t type, uint8_t piece, uint8_t orient
         ref_value[slot] = static_cast<uint16_t>(mean);
     }
 
+    save_asked   = false;
+    save_pending = false;
+
     jig_store_maybe_save();
 }
 
@@ -386,6 +394,9 @@ static void jig_skip_add(JigKind kind, uint8_t type, uint8_t piece, uint8_t orie
     skip.piece    = piece;
     skip.orient   = orient;
     skip.slot     = slot;
+
+    save_asked   = false;
+    save_pending = false;
 
     jig_store_maybe_save();
 }
@@ -1976,6 +1987,8 @@ void jig_import_begin()
     analysis_done    = false;
     campaign_printed = false;
     has_captured     = false;
+    save_asked       = false;
+    save_pending     = false;
     for (uint8_t slot = 0; slot < JIG_SLOT_COUNT; ++slot)
     {
         ref_known[slot] = false;
@@ -2014,6 +2027,8 @@ static void jig_import_finish()
         skip_count    = 0;
         store_ready   = false;
         jig_store_load();
+        save_asked   = true;
+        save_pending = false;
 
         Serial.print("   import failed: ");
         Serial.print(import_errors);
@@ -2023,6 +2038,8 @@ static void jig_import_finish()
 
     jig_rebuild_refs();
     jig_store_save();
+    save_asked   = true;
+    save_pending = false;
 
     Serial.print("   import done: ");
     Serial.print(import_records);
@@ -2165,6 +2182,8 @@ void jig_clear_captures()
     analysis_done    = false;
     campaign_printed = false;
     has_captured     = false;
+    save_asked       = false;
+    save_pending     = false;
     jig_play_reset();
     for (uint8_t slot = 0; slot < JIG_SLOT_COUNT; ++slot)
     {
@@ -2201,6 +2220,8 @@ void jig_forget_slot(uint8_t slot)
     ref_value[slot] = 0;
     analysis_done   = false;
     has_captured    = false;
+    save_asked      = false;
+    save_pending    = false;
     jig_store_save();
 }
 
@@ -2306,6 +2327,8 @@ static void jig_restart_piece(uint8_t type, uint8_t piece)
     has_captured      = false;
     target_printed    = false;
     last_census_valid = false;
+    save_asked        = false;
+    save_pending      = false;
     jig_store_save();
     jig_plateau_reset();
 }
@@ -2360,12 +2383,36 @@ static void jig_undo_last()
     analysis_done  = false;
     has_captured   = false;
     target_printed = false;
+    save_asked     = false;
+    save_pending   = false;
     jig_store_save();
     jig_plateau_reset();
 }
 
 void jig_run_key(char key)
 {
+    /* The save question owns the keys until it is answered: 'n' must not be
+     * read as the restart-piece command here */
+    if (save_pending)
+    {
+        if (key == 'y' || key == 'Y')
+        {
+            save_pending = false;
+            jig_store_save();
+            Serial.println("   campaign saved to flash");
+        }
+        else if (key == 'n' || key == 'N')
+        {
+            save_pending = false;
+            Serial.println("   tail kept in RAM only; the flash keeps the last auto-save");
+        }
+        else
+        {
+            Serial.println("   answer y or n");
+        }
+        return;
+    }
+
     switch (key)
     {
     case ' ':
@@ -2418,6 +2465,17 @@ void jig_run_key(char key)
     }
 }
 
+/* The last records may not have reached the flash yet: ask once, then run the
+ * analysis on the RAM copy whatever the answer */
+static void jig_print_save_prompt()
+{
+    Serial.println();
+    Serial.print("   campaign complete: ");
+    Serial.print(capture_count);
+    Serial.println(" captures in RAM.");
+    Serial.println("   save them to flash? y = write, n = keep the last auto-save");
+}
+
 void jig_poll()
 {
     JigTarget target;
@@ -2425,6 +2483,16 @@ void jig_poll()
     {
         if (!analysis_done)
         {
+            if (!save_asked)
+            {
+                save_asked   = true;
+                save_pending = true;
+                jig_print_save_prompt();
+            }
+            if (save_pending)
+            {
+                return;
+            }
             jig_analyse();
         }
         jig_active = false;
