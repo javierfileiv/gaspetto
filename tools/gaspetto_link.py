@@ -147,6 +147,145 @@ def _build_hwtest():
     return _build_project(_hwtest_project(), HWTEST_ENV, "hw-test", _default_hwtest_firmware())
 
 
+# The jig prints its campaign between two fixed markers; the console keeps a
+# copy on disk so an erased flash sector never costs the measurements
+CAMPAIGN_BEGIN = "BEGIN JIG CAMPAIGN"
+CAMPAIGN_END = "END JIG CAMPAIGN"
+
+_archive_buffer = ""
+_archive_lines = []
+_archive_active = False
+
+
+def _campaigns_dir():
+    return os.path.join(_hwtest_project(), "campaigns")
+
+
+def _write_campaign_archive():
+    global _archive_lines
+
+    if not _archive_lines:
+        return
+
+    try:
+        os.makedirs(_campaigns_dir(), exist_ok=True)
+        path = os.path.join(_campaigns_dir(), time.strftime("%Y-%m-%d_%H%M%S") + ".h")
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write("/* JIG campaign archived by gaspetto_link.\n")
+            handle.write(" * Restore with: gaspetto_link.py --import <this file>\n")
+            handle.write(" */\n")
+            for line in _archive_lines:
+                handle.write(line + "\n")
+        print(f"\n[link] Campaign archived to {path}", flush=True)
+    except OSError as error:
+        print(f"\n[link] Could not archive the campaign: {error}", flush=True)
+
+    _archive_lines = []
+
+
+def _archive_feed(text):
+    """Keep the campaign block seen on the console, even when it arrives in
+    pieces: the markers are line based, so the accumulator splits on newline"""
+    global _archive_buffer, _archive_active, _archive_lines
+
+    _archive_buffer += text
+    while "\n" in _archive_buffer:
+        line, _archive_buffer = _archive_buffer.split("\n", 1)
+        line = line.rstrip("\r")
+
+        if CAMPAIGN_BEGIN in line:
+            _archive_active = True
+            _archive_lines = [line]
+            continue
+
+        if not _archive_active:
+            continue
+
+        _archive_lines.append(line)
+        if CAMPAIGN_END in line:
+            _archive_active = False
+            _write_campaign_archive()
+
+
+def _campaign_block(path):
+    """Lines to send back: only the block between the markers, so a file that
+    also carries the rows or notes does not feed the parser garbage"""
+    lines = []
+    active = False
+
+    with open(path, encoding="utf-8") as handle:
+        for line in handle:
+            line = line.rstrip("\r\n")
+            if CAMPAIGN_BEGIN in line:
+                active = True
+            if active:
+                lines.append(line)
+            if CAMPAIGN_END in line:
+                break
+
+    return lines
+
+
+def _import_campaign(port, path):
+    if not os.path.exists(path):
+        print(f"[link] No campaign file at {path}")
+        return 1
+
+    try:
+        lines = _campaign_block(path)
+    except OSError as error:
+        print(f"[link] Could not read {path}: {error}")
+        return 1
+
+    if not lines:
+        print(f"[link] No campaign block in {path}")
+        return 1
+
+    try:
+        fd = _open_port(port, reset=False)
+    except OSError as error:
+        print(f"[link] Could not open {port}: {error}")
+        return 1
+
+    print(f"[link] Restoring {len(lines)} lines from {path} ...", flush=True)
+
+    try:
+        # Stop a running campaign first: its keys would swallow the block
+        _write_all(fd, b"q\n")
+        time.sleep(0.3)
+        _write_all(fd, b"I\n")
+        time.sleep(0.3)
+
+        payload = ("\n".join(lines) + "\n").encode("utf-8")
+        _write_all(fd, payload)
+
+        deadline = time.time() + 20.0
+        seen = ""
+        while time.time() < deadline:
+            ready, _, _ = select.select([fd], [], [], 0.2)
+            if not ready:
+                continue
+            try:
+                data = os.read(fd, 256)
+            except BlockingIOError:
+                continue
+            if not data:
+                break
+            chunk = data.decode(errors="ignore")
+            seen += chunk
+            sys.stdout.write(chunk)
+            sys.stdout.flush()
+            if "import done" in seen:
+                return 0
+            if "import failed" in seen:
+                return 1
+    finally:
+        os.close(fd)
+
+    print("\n[link] The board did not report the end of the import.")
+    return 1
+
+
 def _dfu_device_present():
     try:
         out = subprocess.check_output(["dfu-util", "-l"], stderr=subprocess.STDOUT, text=True)
@@ -366,7 +505,9 @@ def _show_logs(fd, seconds):
         if not data:
             break
 
-        sys.stdout.write(data.decode(errors="ignore"))
+        text = data.decode(errors="ignore")
+        _archive_feed(text)
+        sys.stdout.write(text)
         sys.stdout.flush()
 
 
@@ -403,7 +544,9 @@ def _stay_attached(fd, echo=True, allow_flash=False):
                     if not data:
                         print("\n[link] The port closed.", flush=True)
                         return "exit"
-                    sys.stdout.write(data.decode(errors="ignore"))
+                    text = data.decode(errors="ignore")
+                    _archive_feed(text)
+                    sys.stdout.write(text)
                     sys.stdout.flush()
 
             if stdin_fd in ready:
@@ -639,7 +782,7 @@ def _stream(fd, payload):
 
 
 def _usage():
-    print("usage: gaspetto_link.py [--ota | --box | --hw-test] [--no-build]")
+    print("usage: gaspetto_link.py [--ota | --box | --hw-test | --import FILE] [--no-build]")
     print("                        [--port <port>] [--logs N] [--no-stay]")
     print("                        [--echo|--no-echo] [firmware.bin]")
     print("       no option: attach to the port like tio, Ctrl-] to leave;")
@@ -648,6 +791,7 @@ def _usage():
     print("       --box (--dfu): rebuild the box firmware, ask its shell for DFU,")
     print("                      then flash it with dfu-util")
     print("       --hw-test: same for the arduino_box_hw_test bench firmware")
+    print("       --import FILE: restore a jig campaign block into the bench flash")
     print("       the DFU request is 'D' on both shells")
     print("       --no-build: with --ota, --box, --hw-test or the console menu,")
     print("                   use the binary already built")
@@ -688,7 +832,13 @@ def _main(argv):
             log_value = argv[index + 1]
             log_seconds = float(log_value)
 
-    skip = {port, log_value}
+    import_file = None
+    if "--import" in argv:
+        index = argv.index("--import")
+        if index + 1 < len(argv):
+            import_file = argv[index + 1]
+
+    skip = {port, log_value, import_file}
     explicit = [arg for arg in argv if not arg.startswith("-") and arg not in skip]
 
     echo = None
@@ -696,6 +846,15 @@ def _main(argv):
         echo = True
     if "--no-echo" in argv:
         echo = False
+
+    if import_file:
+        if ota or box:
+            print("[link] --import works alone: it only writes the bench flash")
+            return 1
+        port = port or _resolve_port()
+        if port is None:
+            return 1
+        return _import_campaign(port, import_file)
 
     if box:
         if hw_test:

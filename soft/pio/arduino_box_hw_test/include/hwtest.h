@@ -103,6 +103,13 @@ void jig_print_help();
 void jig_run_key(char key);
 void jig_poll();
 void jig_dump_captures();
+void jig_print_campaign();
+
+/* Restore a campaign from the block printed above: the shell reads whole
+ * lines and hands them to jig_import_line() until END */
+void jig_import_begin();
+bool jig_import_active();
+void jig_import_line(const char *line);
 
 /* ========================================== */
 /* scan.cpp - calibration scan and slot monitor */

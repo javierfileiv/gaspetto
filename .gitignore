@@ -32,3 +32,6 @@ kicad/**/*.lck
 kicad/**/*.kicad_prl
 kicad/**/*-backups/
 kicad/**/*.bak
+
+# Jig campaign archives: per-board data, kept locally unless a run is committed by hand
+soft/pio/arduino_box_hw_test/campaigns/

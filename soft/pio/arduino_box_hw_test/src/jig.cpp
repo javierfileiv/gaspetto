@@ -239,6 +239,13 @@ static int32_t play_sum       = 0;
 static uint16_t play_samples  = 0;
 static uint8_t play_slot      = 0;
 
+/* Import mode: whole lines come from the shell, so a campaign restored from a
+ * file lands in the same journal. No save happens until the end of the block,
+ * otherwise a paste would erase and rewrite the sector every four records */
+static bool import_active      = false;
+static uint16_t import_records = 0;
+static uint16_t import_errors  = 0;
+
 /* Current plateau window: the last few readings, with the oldest dropped as
  * new ones arrive. A plain accumulator was the first design and it never
  * recovered: once one reading widened the span past the tolerance, the oldest
@@ -263,7 +270,8 @@ static uint8_t jig_best_orient(uint8_t type, uint8_t piece);
 static bool target_printed    = false;
 static JigTarget shown_target = {};
 
-static bool analysis_done = false;
+static bool analysis_done    = false;
+static bool campaign_printed = false;
 
 /* Consecutive refused idle readings, only to explain the wait */
 static uint8_t idle_rejects = 0;
@@ -523,7 +531,7 @@ static void jig_store_save()
 
 static void jig_store_maybe_save()
 {
-    if (store_loading)
+    if (store_loading || import_active)
     {
         return;
     }
@@ -1814,6 +1822,14 @@ static void jig_analyse()
 
     jig_emit_rows(stats);
 
+    /* The block is the campaign's only backup: print it once when the run
+     * completes, and on demand with 'e' after that */
+    if (!campaign_printed)
+    {
+        jig_print_campaign();
+        campaign_printed = true;
+    }
+
     analysis_done = true;
     Serial.println("\n   'j' reprints, 'd' dumps the captures, 'X' clears and restarts");
     jig_print_help();
@@ -1830,6 +1846,7 @@ void jig_print_help()
     Serial.println("   jig:   j = start or resume the piece census and the slot gains");
     Serial.println("          SPACE = force a capture (a settled plateau is still required)");
     Serial.println("          d = dump every capture, one line each");
+    Serial.println("          e = print the campaign block for archiving");
     Serial.println("          n = restart the piece just measured (its poses are dropped)");
     Serial.println("          b = undo the last capture, its pose comes back on screen");
     Serial.println("          q or x = stop the walk, captures kept in RAM");
@@ -1896,6 +1913,196 @@ void jig_dump_captures()
     }
 }
 
+/* One line per journal record, in the byte order the store uses, so the block
+ * can be read back by the import parser without guessing. The write-offs
+ * follow the captures: kind 3 is not a capture, byte 5 carries the kind it
+ * applies to */
+void jig_print_campaign()
+{
+    Serial.println("\n/* --- BEGIN JIG CAMPAIGN v1 --- */");
+    Serial.println("/* kind type piece orient slot extra  mean   ref  spread */");
+
+    for (uint16_t index = 0; index < capture_count; ++index)
+    {
+        const JigCapture &capture = captures[index];
+        Serial.print("{ ");
+        Serial.print(static_cast<int>(capture.kind));
+        Serial.print(", ");
+        Serial.print(static_cast<int>(capture.type));
+        Serial.print(", ");
+        Serial.print(static_cast<int>(capture.piece));
+        Serial.print(", ");
+        Serial.print(static_cast<int>(capture.orient));
+        Serial.print(", ");
+        Serial.print(static_cast<int>(capture.slot));
+        Serial.print(", 0, ");
+        Serial.print(capture.mean);
+        Serial.print(", ");
+        Serial.print(capture.ref);
+        Serial.print(", ");
+        Serial.print(capture.spread);
+        Serial.println(" },");
+    }
+
+    for (uint8_t index = 0; index < skip_count; ++index)
+    {
+        const JigSkip &skip = skips[index];
+        Serial.print("{ ");
+        Serial.print(static_cast<int>(JIG_STORE_KIND_SKIP));
+        Serial.print(", ");
+        Serial.print(static_cast<int>(skip.type));
+        Serial.print(", ");
+        Serial.print(static_cast<int>(skip.piece));
+        Serial.print(", ");
+        Serial.print(static_cast<int>(skip.orient));
+        Serial.print(", ");
+        Serial.print(static_cast<int>(skip.slot));
+        Serial.print(", ");
+        Serial.print(static_cast<int>(skip.kind));
+        Serial.println(", 0, 0, 0 },");
+    }
+
+    Serial.println("/* --- END JIG CAMPAIGN --- */");
+}
+
+void jig_import_begin()
+{
+    import_active  = true;
+    import_records = 0;
+    import_errors  = 0;
+
+    capture_count    = 0;
+    skip_count       = 0;
+    analysis_done    = false;
+    campaign_printed = false;
+    has_captured     = false;
+    for (uint8_t slot = 0; slot < JIG_SLOT_COUNT; ++slot)
+    {
+        ref_known[slot] = false;
+        ref_value[slot] = 0;
+    }
+    jig_play_reset();
+    jig_plateau_reset();
+
+    Serial.println("   import: send the campaign block, END to finish");
+}
+
+bool jig_import_active()
+{
+    return import_active;
+}
+
+static void jig_import_reject(const char *line)
+{
+    if (import_errors < 8)
+    {
+        Serial.print("   rejected: ");
+        Serial.println(line);
+    }
+    ++import_errors;
+}
+
+static void jig_import_finish()
+{
+    import_active = false;
+
+    if (import_errors != 0)
+    {
+        /* A bad block must not replace the campaign already in flash: drop
+         * what was parsed and reload the saved copy instead */
+        capture_count = 0;
+        skip_count    = 0;
+        store_ready   = false;
+        jig_store_load();
+
+        Serial.print("   import failed: ");
+        Serial.print(import_errors);
+        Serial.println(" lines rejected, the flash copy is unchanged");
+        return;
+    }
+
+    jig_rebuild_refs();
+    jig_store_save();
+
+    Serial.print("   import done: ");
+    Serial.print(import_records);
+    Serial.println(" records saved to flash");
+}
+
+void jig_import_line(const char *line)
+{
+    while (*line == ' ' || *line == '\t')
+    {
+        ++line;
+    }
+    if (*line == '\0')
+    {
+        return;
+    }
+    if (strncmp(line, "END", 3) == 0 || strstr(line, "END JIG CAMPAIGN") != nullptr)
+    {
+        jig_import_finish();
+        return;
+    }
+    if (*line == '/' || *line == '#' || strncmp(line, "BEGIN", 5) == 0)
+    {
+        return;
+    }
+
+    /* Braces and commas become spaces so one sscanf reads the nine fields
+     * however the block was pasted; a trailing comment after the values is
+     * ignored because the last field stops on the slash */
+    char clean[80] = {};
+    uint8_t length = 0;
+    for (const char *cursor = line; *cursor != '\0' && length + 1 < sizeof(clean); ++cursor)
+    {
+        const char value = (*cursor == '{' || *cursor == '}' || *cursor == ',') ? ' ' : *cursor;
+        clean[length++]  = value;
+    }
+
+    int kind = 0, type = 0, piece = 0, orient = 0, slot = 0, extra = 0;
+    int mean = 0, ref = 0, spread = 0;
+    if (sscanf(clean, "%d %d %d %d %d %d %d %d %d", &kind, &type, &piece, &orient, &slot, &extra,
+               &mean, &ref, &spread) != 9)
+    {
+        jig_import_reject(line);
+        return;
+    }
+
+    /* A type index reaches JIG_TYPE_HINTS in the analysis, so an imported
+     * block must not be able to put an arbitrary byte there */
+    const bool typeOk = (kind == 0) ? (type >= 0 && (type <= 3 || type == JIG_KEY_SLOT_IDLE)) :
+                                      (type >= 0 && type < JIG_TYPE_COUNT);
+
+    if (kind < 0 || kind > 4 || slot < 0 || slot >= JIG_SLOT_COUNT || orient < 0 ||
+        orient >= JIG_ORIENT_COUNT || piece < 0 || piece >= JIG_PIECES_PER_TYPE || !typeOk ||
+        mean < 0 || mean > 32767 || ref < 0 || ref > 0xFFFF || spread < 0 || spread > 0xFFFF)
+    {
+        jig_import_reject(line);
+        return;
+    }
+
+    if (kind == JIG_STORE_KIND_SKIP)
+    {
+        if (extra < 0 || extra > 4)
+        {
+            jig_import_reject(line);
+            return;
+        }
+        jig_skip_add(static_cast<JigKind>(extra), static_cast<uint8_t>(type),
+                     static_cast<uint8_t>(piece), static_cast<uint8_t>(orient),
+                     static_cast<uint8_t>(slot));
+    }
+    else
+    {
+        jig_record(static_cast<JigKind>(kind), static_cast<uint8_t>(type),
+                   static_cast<uint8_t>(piece), static_cast<uint8_t>(orient),
+                   static_cast<uint8_t>(slot), static_cast<int16_t>(mean),
+                   static_cast<uint16_t>(ref), static_cast<uint16_t>(spread));
+    }
+    ++import_records;
+}
+
 void jig_start_mode()
 {
     if (test_mode != TestMode::Calibration)
@@ -1953,10 +2160,11 @@ void jig_stop_mode()
 
 void jig_clear_captures()
 {
-    capture_count = 0;
-    skip_count    = 0;
-    analysis_done = false;
-    has_captured  = false;
+    capture_count    = 0;
+    skip_count       = 0;
+    analysis_done    = false;
+    campaign_printed = false;
+    has_captured     = false;
     jig_play_reset();
     for (uint8_t slot = 0; slot < JIG_SLOT_COUNT; ++slot)
     {
@@ -2166,6 +2374,9 @@ void jig_run_key(char key)
         break;
     case 'd':
         jig_dump_captures();
+        break;
+    case 'e':
+        jig_print_campaign();
         break;
     case 'n':
         if (last_census_valid)

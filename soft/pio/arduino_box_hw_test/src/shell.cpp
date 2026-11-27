@@ -6,6 +6,11 @@
 #include "hwtest.h"
 
 #ifdef TEST_ADS1115
+/* Line buffer for the campaign import: whole lines, not keys, because the
+ * block is the only backup of the measurements */
+static char import_line[96];
+static uint8_t import_len = 0;
+
 /* The key list, shown on demand by '?'. Short and grouped: the boot only
  * prints a hint and the prompt, so the console stays readable */
 void shell_print_usb_help()
@@ -17,14 +22,14 @@ void shell_print_usb_help()
         Serial.println("   health mode");
         Serial.println("   h rerun cycle | c calibration | s health cycle");
         Serial.println("   e stream | r ping | l leds | t radio | v version");
-        Serial.println("   b deep sleep | d/D DFU bootloader | R reset | ? help");
+        Serial.println("   b deep sleep | d/D DFU bootloader | I import | R reset | ? help");
     }
     else
     {
         Serial.println("   calibration mode");
         Serial.println("   c scan | s scan | h health");
         Serial.println("   m live monitor | f frozen | k forget | j campaign");
-        Serial.println("   p send the board | e stream | r ping | l leds | t radio");
+        Serial.println("   I import | p send the board | e stream | r ping | l leds | t radio");
         Serial.println("   v version | b deep sleep | d/D DFU bootloader | R reset | ? help");
     }
 }
@@ -200,6 +205,10 @@ void shell_enter_mode(TestMode mode)
  * line end (the same convention the import parser follows) */
 static void shell_echo_typed_key(int incoming)
 {
+    if (jig_import_active())
+    {
+        return; /* a pasted block is not typed text */
+    }
     if (incoming == '\n')
     {
         Serial.println();
@@ -223,6 +232,33 @@ void shell_handle_usb_commands()
         const int incoming = Serial.read();
 
         shell_echo_typed_key(incoming);
+
+        /* Campaign import takes whole lines, newline included, and nothing
+         * else runs until the block ends: the same pasted text must not be
+         * read as a burst of commands */
+        if (jig_import_active())
+        {
+            if (incoming == '\r')
+            {
+                continue;
+            }
+            if (incoming == '\n')
+            {
+                import_line[import_len] = '\0';
+                jig_import_line(import_line);
+                import_len = 0;
+                if (!jig_import_active())
+                {
+                    shell_print_prompt();
+                }
+                continue;
+            }
+            if ((static_cast<size_t>(import_len) + 1) < sizeof(import_line))
+            {
+                import_line[import_len++] = static_cast<char>(incoming);
+            }
+            continue;
+        }
 
         /* While a monitor runs, any key is a stop request, except 'p' inside
          * the car stream: there it sends the scanned program and the monitor
@@ -428,6 +464,12 @@ void shell_handle_usb_commands()
             }
             break;
         }
+        /* Restore the campaign printed by 'e': the next lines are parsed as
+         * records until END, so no per-key command can eat them */
+        case 'I':
+            jig_import_begin();
+            import_len = 0;
+            break;
         /* Lowercase alias for the PC link tool: it writes the production
          * shell's "dfu" line, and the first byte has to mean the same here.
          * The standalone bench keeps D as its documented key */
