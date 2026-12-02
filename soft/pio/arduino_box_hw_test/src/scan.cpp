@@ -386,7 +386,7 @@ void scan_run_piece_calibration()
              * scan_piece_label_for_raw just compared against; uncalibrated slots
              * decode INVALID whatever they read */
             const uint16_t *row = GASPETTO_ADC_SLOT_THRESHOLDS[slotIndex];
-            if (row[GASPETTO_ADC_SLOT_COL_TURN_LEFT] == 0U)
+            if (row[GASPETTO_ADC_SLOT_COL_FORWARD] == 0U)
             {
                 Serial.print("row=uncalibrated ");
             }

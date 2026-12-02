@@ -22,21 +22,22 @@ static constexpr BoxPieceId BAND_TO_PIECE[5] = {
     BoxPieceId::TURN_LEFT, /* band 4: blue 4 mm, the most positive */
 };
 
-/* Column that opens each band in a per-slot row. The sentinel closes the last
- * one, so band b spans [BAND_START_COLUMNS[b], BAND_START_COLUMNS[b + 1]) */
+/* Column that opens each band in a per-slot row, in the same piece order as
+ * BAND_TO_PIECE. The sentinel closes the last one, so band b spans
+ * [BAND_START_COLUMNS[b], BAND_START_COLUMNS[b + 1]) */
 static constexpr uint8_t BAND_START_COLUMNS[6] = {
-    GASPETTO_ADC_SLOT_COL_TURN_LEFT, GASPETTO_ADC_SLOT_COL_LOOP_START,
-    GASPETTO_ADC_SLOT_COL_EMPTY,     GASPETTO_ADC_SLOT_COL_TURN_RIGHT,
-    GASPETTO_ADC_SLOT_COL_FORWARD,   GASPETTO_ADC_SLOT_COL_TO_REMOVE,
+    GASPETTO_ADC_SLOT_COL_FORWARD,   GASPETTO_ADC_SLOT_COL_TURN_RIGHT,
+    GASPETTO_ADC_SLOT_COL_EMPTY,     GASPETTO_ADC_SLOT_COL_LOOP_CALL,
+    GASPETTO_ADC_SLOT_COL_TURN_LEFT, GASPETTO_ADC_SLOT_COL_SENTINEL,
 };
 
 /* Decode one raw reading with this slot's row of the per-slot threshold
- * table. The columns are ascending piece starts, so the first column below
- * which nothing matches means the slot is not calibrated: it decodes INVALID
- * rather than guessing with a global fallback. This is the only decode in
- * the project: the bench monitors, the bench scan and the production box all
- * go through it, so a label printed on the bench and a piece sent over the
- * air can never come from two different walks */
+ * table. The columns are ascending piece starts, so a zero first column means
+ * the slot is not calibrated: it decodes INVALID rather than guessing with a
+ * global fallback. This is the only decode in the project: the bench
+ * monitors, the bench scan and the production box all go through it, so a
+ * label printed on the bench and a piece sent over the air can never come
+ * from two different walks */
 inline BoxPieceId piece_decode(uint8_t slot, int16_t raw)
 {
     if (slot >= GASPETTO_ADC_SLOTS || raw < 0) {
@@ -45,8 +46,7 @@ inline BoxPieceId piece_decode(uint8_t slot, int16_t raw)
 
     const uint16_t *row = GASPETTO_ADC_SLOT_THRESHOLDS[slot];
 
-    if ((row[GASPETTO_ADC_SLOT_COL_TURN_LEFT] == 0U) ||
-        (raw < row[GASPETTO_ADC_SLOT_COL_TURN_LEFT])) {
+    if ((row[GASPETTO_ADC_SLOT_COL_FORWARD] == 0U) || (raw < row[GASPETTO_ADC_SLOT_COL_FORWARD])) {
         return BoxPieceId::INVALID;
     }
 

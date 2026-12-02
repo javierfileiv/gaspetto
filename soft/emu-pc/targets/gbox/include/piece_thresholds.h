@@ -3,43 +3,32 @@
 #include <stdint.h>
 
 /* Piece ADC thresholds, ranges in raw ADS1115 counts at GAIN_ONE.
- * Values derived from game-mode calibration campaign (n=8, 4 slots):
- *   TURN_LEFT:  mean=9863,  range=[8640..11038]
- *   BACKWARD:   mean=12371, range=[11903..12960]
- *   EMPTY:      mean=13311, range=[13137..13552]
- *   TURN_RIGHT: mean=14073, range=[13807..14325]
- *   FORWARD:    mean=15280, range=[14512..15956]
+ * The current batch measures, from the lowest raw to the highest:
+ *   FORWARD (green 4 mm) < TURN_RIGHT (yellow) < EMPTY
+ *   < LOOP_CALL (red) < TURN_LEFT (blue 4 mm)
  *
- * Measured ascending order (by mean raw value):
- *   TURN_LEFT < BACKWARD < EMPTY < TURN_RIGHT < FORWARD < LOOP_CALL
- *
- * The 12 calibrated sensors idle anywhere between 12675 and 13616 counts, so
- * no single threshold can separate EMPTY from BACKWARD and TURN_RIGHT on
- * every slot at once. Decode therefore reads the per-slot table below, and
- * the band-to-piece mapping lives in piece_decode.h. BACKWARD has no band:
- * no physical piece carries it, so it stays a command but is never decoded */
+ * The sensors idle at different levels, so no single threshold can separate
+ * the bands on every slot at once. Decode therefore reads the per-slot table
+ * below, and the band-to-piece mapping lives in piece_decode.h. BACKWARD has
+ * no band: no physical piece carries it, so it stays a command but is never
+ * decoded */
 
 /* Per-slot ADC thresholds, raw counts at GAIN_ONE, one row per slot and
- * columns in ascending raw order (GASPETTO_ADC_SLOT_COL_*). Each column is
- * the lower edge of a band and the decode walks the row until the first
- * boundary above the raw reading:
- *   col 0: band 0 start, below it the slot decodes INVALID
- *   col 1: end of band 0, start of band 1
- *   col 2: end of band 1, start of band 2 (the band carrying EMPTY)
- *   col 3: end of band 2, start of band 3
- *   col 4: end of band 3, start of band 4 (the highest band)
- *   col 5: sentinel pinned to 0xFFFF in every generated row, named
- *          COL_TO_REMOVE: no piece plays above the highest band so nothing
- *          reaches this boundary. It stays only to close the top band until
- *          the table is generated without it
+ * columns in ascending raw order. Each named column is the lower edge of the
+ * band of that piece, and the decode walks the row until the first boundary
+ * above the raw reading:
+ *   COL_FORWARD    : lower edge of the FORWARD band, below it INVALID
+ *   COL_TURN_RIGHT : FORWARD ends, TURN_RIGHT starts
+ *   COL_EMPTY      : TURN_RIGHT ends, EMPTY starts
+ *   COL_LOOP_CALL  : EMPTY ends, LOOP_CALL starts
+ *   COL_TURN_LEFT  : LOOP_CALL ends, TURN_LEFT starts
+ *   COL_SENTINEL   : 0xFFFF, closes the top band
  *
- * The band a piece name sits in is a convention, not physics: which pole a
- * magnet presents depends on how the piece was built, and the sensors cannot
- * tell a name. The constants below are therefore positional, and the
- * band -> piece mapping lives in one place, BAND_TO_PIECE in piece_decode.h.
- * The column names keep the order the project used first, where TURN_LEFT
- * read the lowest: a batch mounted the other way round reverses the mapping,
- * not this header.
+ * This batch measures, from the lowest raw to the highest:
+ *   FORWARD (green 4 mm) < TURN_RIGHT (yellow) < EMPTY
+ *   < LOOP_CALL (red) < TURN_LEFT (blue 4 mm)
+ * A batch mounted the other way round would reverse both the column order
+ * and BAND_TO_PIECE, and the names would still match the pieces.
  *
  * An all-zero row means the slot is not calibrated: it decodes INVALID
  * rather than guessing, so a slot without thresholds cannot inject a false
@@ -48,12 +37,12 @@
 #define GASPETTO_ADC_SLOTS 20
 #define GASPETTO_ADC_COLS 6
 
-#define GASPETTO_ADC_SLOT_COL_TURN_LEFT 0
-#define GASPETTO_ADC_SLOT_COL_LOOP_START 1
+#define GASPETTO_ADC_SLOT_COL_FORWARD 0
+#define GASPETTO_ADC_SLOT_COL_TURN_RIGHT 1
 #define GASPETTO_ADC_SLOT_COL_EMPTY 2
-#define GASPETTO_ADC_SLOT_COL_TURN_RIGHT 3
-#define GASPETTO_ADC_SLOT_COL_FORWARD 4
-#define GASPETTO_ADC_SLOT_COL_TO_REMOVE 5
+#define GASPETTO_ADC_SLOT_COL_LOOP_CALL 3
+#define GASPETTO_ADC_SLOT_COL_TURN_LEFT 4
+#define GASPETTO_ADC_SLOT_COL_SENTINEL 5
 
 /* --- BEGIN GENERATED PER-SLOT ROWS --- */
 static const uint16_t GASPETTO_ADC_SLOT_THRESHOLDS[GASPETTO_ADC_SLOTS][GASPETTO_ADC_COLS] = {
