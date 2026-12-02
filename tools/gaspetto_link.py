@@ -294,36 +294,74 @@ def _dfu_device_present():
         return False
 
 
+def _confirm_dfu(label, timeout=2.0):
+    """Poll the DFU list after asking the board to jump. A warning is enough
+    for the console path, which still retries from _flash_box_mode; the
+    command-line path uses the answer to decide whether to send D again."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if _dfu_device_present():
+            print(f"[box] DFU confirmed ({label}).", flush=True)
+            return True
+        time.sleep(0.2)
+
+    print(f"[box] WARNING: no DFU device after {label}.", flush=True)
+    return False
+
+
 def _request_box_dfu(port):
     """One trigger covers both firmwares: the production GBox shell compares
     its `d` command case-insensitively, and the hw-test bench reads the same
     `D` as a single key. The newline is harmless on the bench and terminates
-    the line on the production shell"""
-    try:
-        fd = _open_port(port, reset=False)
-    except (OSError, termios.error) as error:
-        print(f"[box] Could not open {port}: {error}")
-        return False
+    the line on the production shell.
 
-    try:
-        print(f"[box] Asking {port} to enter DFU ...", flush=True)
-        _write_all(fd, b"D\n")
-        time.sleep(0.3)
-        # Show the box's echo, then let it jump: the port disappears on the
-        # ROM side and dfu-util takes over
-        while select.select([fd], [], [], 0)[0]:
-            try:
-                data = os.read(fd, 256)
-            except BlockingIOError:
-                break
-            if not data:
-                break
-            sys.stdout.write(data.decode(errors="ignore"))
-            sys.stdout.flush()
-    finally:
-        os.close(fd)
+    The port is reopened here for the command-line path: give the CDC a
+    moment, drain the prompt, stop a running jig (its keys would swallow the
+    D) and retry a few times, because the key is easy to lose on a board that
+    just enumerated"""
+    for attempt in range(3):
+        try:
+            fd = _open_port(port, reset=False)
+        except (OSError, termios.error) as error:
+            print(f"[box] Could not open {port}: {error}")
+            return False
 
-    return True
+        try:
+            print(f"[box] Asking {port} to enter DFU ...", flush=True)
+            time.sleep(0.3)
+            while select.select([fd], [], [], 0)[0]:
+                try:
+                    if not os.read(fd, 256):
+                        break
+                except BlockingIOError:
+                    break
+
+            _write_all(fd, b"q\n")
+            time.sleep(0.1)
+            _write_all(fd, b"D\n")
+            time.sleep(0.3)
+
+            # Show the box's echo, then let it jump: the port disappears on the
+            # ROM side and dfu-util takes over
+            while select.select([fd], [], [], 0)[0]:
+                try:
+                    data = os.read(fd, 256)
+                except BlockingIOError:
+                    break
+                if not data:
+                    break
+                sys.stdout.write(data.decode(errors="ignore"))
+                sys.stdout.flush()
+        finally:
+            os.close(fd)
+
+        if _confirm_dfu(f"attempt {attempt + 1}", 1.5):
+            return True
+
+        print(f"[box] No DFU yet (attempt {attempt + 1}/3), retrying ...", flush=True)
+        time.sleep(0.5)
+
+    return False
 
 
 def _wait_for_dfu(timeout):
@@ -592,6 +630,15 @@ def _stay_attached(fd, echo=True, allow_flash=False):
                     _write_all(fd, bytes(outgoing))
 
                 if action is not None:
+                    # Ask the board to enter DFU while its console port is
+                    # still open: reopening it after the build races with the
+                    # CDC and the D key is lost, which is why the menu flash
+                    # used to need a manual --hw-test
+                    _write_all(fd, b"q\n")
+                    time.sleep(0.1)
+                    _write_all(fd, b"D\n")
+                    _confirm_dfu("the console request", 2.0)
+                    time.sleep(0.1)
                     return action
                 if leaving:
                     return "exit"
