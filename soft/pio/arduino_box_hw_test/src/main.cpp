@@ -125,6 +125,14 @@ void loop()
          * for each reading and drops it again, so re-latching it would bring
          * back the warm board this change exists to avoid */
 
+        if (jig_tune_active())
+        {
+            /* Empirical tuning walks the real pieces; it records nothing in
+             * the jig campaign */
+            jig_tune_poll();
+            return;
+        }
+
         if (jig_play_check_active())
         {
             /* Read-only walk check: measures and prints, never records */

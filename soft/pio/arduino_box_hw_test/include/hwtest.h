@@ -125,6 +125,13 @@ bool jig_play_check_active();
 void jig_play_check_poll();
 void jig_play_check_cancel();
 
+/* Empirical per-slot tuning: walk the real pieces at the centre and the four
+ * corners and generate the row from the measured ranges, in RAM */
+void jig_tune_begin(uint8_t slot);
+bool jig_tune_active();
+void jig_tune_poll();
+void jig_tune_key(char key);
+
 /* ========================================== */
 /* scan.cpp - calibration scan and slot monitor */
 /* ========================================== */

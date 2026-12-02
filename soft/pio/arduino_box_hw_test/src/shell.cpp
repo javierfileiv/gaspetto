@@ -28,7 +28,8 @@ void shell_print_usb_help()
     {
         Serial.println("   calibration mode");
         Serial.println("   c scan | s scan | h health");
-        Serial.println("   m live monitor | f frozen | k forget | g gain | w play | j campaign");
+        Serial.println(
+            "   m live monitor | f frozen | k forget | g gain | w play | T tune | j campaign");
         Serial.println("   I import | p send the board | e stream | r ping | l leds | t radio");
         Serial.println("   v version | b deep sleep | d/D DFU bootloader | R reset | ? help");
     }
@@ -263,6 +264,16 @@ void shell_handle_usb_commands()
         /* The gain check runs from the polling loop; any key stops it, so a
          * sensor that shifted the idle more than the guard allows cannot
          * trap the operator in "remove the piece" forever */
+        if (jig_tune_active())
+        {
+            if (incoming != '\n' && incoming != '\r')
+            {
+                Serial.println();
+                jig_tune_key(static_cast<char>(incoming));
+            }
+            continue;
+        }
+
         if (jig_gain_check_active())
         {
             if (incoming != '\n' && incoming != '\r')
@@ -518,6 +529,20 @@ void shell_handle_usb_commands()
             if (slot != 0)
             {
                 jig_play_check(static_cast<uint8_t>(slot - 1));
+            }
+            break;
+        }
+        /* Empirical fine tuning: walk the real pieces and generate the row */
+        case 'T': {
+            if (test_mode != TestMode::Calibration)
+            {
+                Serial.println("   the tune mode works in calibration mode ('c')");
+                break;
+            }
+            const uint8_t slot = shell_ask_slot("tune");
+            if (slot != 0)
+            {
+                jig_tune_begin(static_cast<uint8_t>(slot - 1));
             }
             break;
         }
