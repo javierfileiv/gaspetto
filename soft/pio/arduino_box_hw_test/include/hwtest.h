@@ -111,6 +111,20 @@ void jig_import_begin();
 bool jig_import_active();
 void jig_import_line(const char *line);
 
+/* Read-only gain check: measure one slot's empty level and reference piece,
+ * print the ratio against the reference slot, never record */
+void jig_gain_check(uint8_t slot);
+bool jig_gain_check_active();
+void jig_gain_check_poll();
+void jig_gain_check_cancel();
+
+/* Read-only play check: measure the empty slot and a four-second walk with
+ * the reference piece, print the position fraction, never record */
+void jig_play_check(uint8_t slot);
+bool jig_play_check_active();
+void jig_play_check_poll();
+void jig_play_check_cancel();
+
 /* ========================================== */
 /* scan.cpp - calibration scan and slot monitor */
 /* ========================================== */

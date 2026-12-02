@@ -28,7 +28,7 @@ void shell_print_usb_help()
     {
         Serial.println("   calibration mode");
         Serial.println("   c scan | s scan | h health");
-        Serial.println("   m live monitor | f frozen | k forget | j campaign");
+        Serial.println("   m live monitor | f frozen | k forget | g gain | w play | j campaign");
         Serial.println("   I import | p send the board | e stream | r ping | l leds | t radio");
         Serial.println("   v version | b deep sleep | d/D DFU bootloader | R reset | ? help");
     }
@@ -260,6 +260,33 @@ void shell_handle_usb_commands()
             continue;
         }
 
+        /* The gain check runs from the polling loop; any key stops it, so a
+         * sensor that shifted the idle more than the guard allows cannot
+         * trap the operator in "remove the piece" forever */
+        if (jig_gain_check_active())
+        {
+            if (incoming != '\n' && incoming != '\r')
+            {
+                Serial.println();
+                jig_gain_check_cancel();
+                Serial.println("   gain check cancelled");
+                shell_print_prompt();
+            }
+            continue;
+        }
+
+        if (jig_play_check_active())
+        {
+            if (incoming != '\n' && incoming != '\r')
+            {
+                Serial.println();
+                jig_play_check_cancel();
+                Serial.println("   play check cancelled");
+                shell_print_prompt();
+            }
+            continue;
+        }
+
         /* While a monitor runs, any key is a stop request, except 'p' inside
          * the car stream: there it sends the scanned program and the monitor
          * keeps running. The slot monitors leave 'p' alone */
@@ -461,6 +488,36 @@ void shell_handle_usb_commands()
             if (slot != 0)
             {
                 jig_forget_slot(static_cast<uint8_t>(slot - 1));
+            }
+            break;
+        }
+        /* Quick gain check after moving a sensor: reads the empty slot and
+         * the reference piece, prints the ratio, and records nothing */
+        case 'g': {
+            if (test_mode != TestMode::Calibration)
+            {
+                Serial.println("   the gain check works in calibration mode ('c')");
+                break;
+            }
+            const uint8_t slot = shell_ask_slot("gain check");
+            if (slot != 0)
+            {
+                jig_gain_check(static_cast<uint8_t>(slot - 1));
+            }
+            break;
+        }
+        /* Quick play check: reads the empty slot and a four-second walk,
+         * prints the position fraction, and records nothing */
+        case 'w': {
+            if (test_mode != TestMode::Calibration)
+            {
+                Serial.println("   the play check works in calibration mode ('c')");
+                break;
+            }
+            const uint8_t slot = shell_ask_slot("play check");
+            if (slot != 0)
+            {
+                jig_play_check(static_cast<uint8_t>(slot - 1));
             }
             break;
         }

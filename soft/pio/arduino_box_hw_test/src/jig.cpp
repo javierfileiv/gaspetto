@@ -2333,6 +2333,355 @@ static void jig_restart_piece(uint8_t type, uint8_t piece)
     jig_plateau_reset();
 }
 
+/* ========================================== */
+/* Gain check */
+/* ========================================== */
+/* Read-only check asked from the shell after a mechanical change: measure the
+ * empty slot, then the gain reference piece, and print the ratio against the
+ * reference slot. It never records, so a bad placement costs nothing */
+enum class GainCheck : uint8_t
+{
+    Empty, /* waiting for the slot to settle empty */
+    Piece  /* waiting for the reference piece */
+};
+
+static bool gain_check_active     = false;
+static bool gain_check_hinted     = false;
+static GainCheck gain_check_state = GainCheck::Empty;
+static uint8_t gain_check_slot    = 0;
+static uint8_t gain_check_piece   = 0;
+static int32_t gain_check_base    = 0;
+static uint16_t gain_check_idle   = 0;
+
+void jig_gain_check(uint8_t slot)
+{
+    jig_store_load();
+
+    uint8_t piece = 0;
+    if (!jig_gain_piece(piece))
+    {
+        Serial.println("   gain check: no gain pass in the store");
+        return;
+    }
+
+    const JigCapture *base = jig_find(JigKind::Gain, 0, piece, 0, JIG_REFERENCE_SLOT);
+    if (base == nullptr)
+    {
+        Serial.println("   gain check: no reference gain capture");
+        return;
+    }
+
+    gain_check_base = jig_deviation(base);
+    if (gain_check_base == 0)
+    {
+        Serial.println("   gain check: reference gain is zero");
+        return;
+    }
+
+    gain_check_active = true;
+    gain_check_hinted = false;
+    gain_check_state  = GainCheck::Empty;
+    gain_check_slot   = slot;
+    gain_check_piece  = piece;
+    gain_check_idle   = 0;
+    jig_plateau_reset();
+
+    Serial.print("\n--- GAIN CHECK, slot ");
+    Serial.print(static_cast<int>(slot) + 1);
+    Serial.println(" ---");
+    Serial.print("   leave it empty, holding still; reference is ");
+    Serial.print(JIG_TYPE_HINTS[0]);
+    Serial.print(" piece ");
+    Serial.println(static_cast<int>(piece) + 1);
+}
+
+bool jig_gain_check_active()
+{
+    return gain_check_active;
+}
+
+void jig_gain_check_cancel()
+{
+    gain_check_active = false;
+    jig_plateau_reset();
+}
+
+void jig_gain_check_poll()
+{
+    if (!gain_check_active)
+    {
+        return;
+    }
+
+    int16_t mean = 0;
+    if (!jig_read_slot(gain_check_slot, mean))
+    {
+        Serial.println("   read FAIL, retrying");
+        return;
+    }
+
+    if (gain_check_state == GainCheck::Empty)
+    {
+        const uint16_t expected = jig_ref_for(gain_check_slot);
+        if (expected != 0 && jig_gap(mean, expected) > static_cast<int32_t>(JIG_IDLE_PLAUSIBLE))
+        {
+            jig_plateau_reset();
+            if (!gain_check_hinted)
+            {
+                gain_check_hinted = true;
+                Serial.print("   idle reads ");
+                Serial.print(mean);
+                Serial.print(", expected about ");
+                Serial.print(expected);
+                Serial.println(": remove the piece, or any other key to cancel");
+            }
+            return;
+        }
+        gain_check_hinted = false;
+
+        jig_plateau_add(mean);
+        if (!jig_plateau_stable())
+        {
+            return;
+        }
+
+        gain_check_idle  = static_cast<uint16_t>(jig_plateau_mean());
+        gain_check_state = GainCheck::Piece;
+        jig_plateau_reset();
+
+        Serial.print("   idle ");
+        Serial.print(gain_check_idle);
+        Serial.print(": place ");
+        Serial.print(JIG_TYPE_HINTS[0]);
+        Serial.print(" piece ");
+        Serial.print(static_cast<int>(gain_check_piece) + 1);
+        Serial.println(" (text readable), holding still");
+        return;
+    }
+
+    if (jig_gap(mean, gain_check_idle) < static_cast<int32_t>(JIG_PRESENT_DELTA))
+    {
+        jig_plateau_reset();
+        return;
+    }
+
+    jig_plateau_add(mean);
+    if (!jig_plateau_stable())
+    {
+        return;
+    }
+
+    const int16_t value     = jig_plateau_mean();
+    const int32_t deviation = static_cast<int32_t>(value) - static_cast<int32_t>(gain_check_idle);
+    const int32_t gain =
+        static_cast<int32_t>((static_cast<int64_t>(deviation) * 1000) / gain_check_base);
+
+    Serial.print("   gain ");
+    Serial.print(gain / 1000);
+    Serial.print('.');
+    Serial.print((gain % 1000) / 10);
+    Serial.print("  dev ");
+    Serial.print(deviation);
+    Serial.print("  base ");
+    Serial.println(gain_check_base);
+
+    gain_check_active = false;
+    jig_plateau_reset();
+}
+
+/* ========================================== */
+/* Play check */
+/* ========================================== */
+/* Read-only walk check, the play counterpart of the gain check: measure the
+ * empty slot, then the reference piece in its marked pose, and print the
+ * position fraction the analysis would use. It never records */
+enum class PlayCheck : uint8_t
+{
+    Empty, /* waiting for the slot to settle empty */
+    Arm,   /* waiting for the piece to settle before the window */
+    Walk   /* window running */
+};
+
+static bool play_check_active      = false;
+static bool play_check_hinted      = false;
+static PlayCheck play_check_state  = PlayCheck::Empty;
+static uint8_t play_check_slot     = 0;
+static uint8_t play_check_piece    = 0;
+static uint8_t play_check_orient   = 0;
+static uint16_t play_check_idle    = 0;
+static uint32_t play_check_start   = 0;
+static int16_t play_check_min      = 0;
+static int16_t play_check_max      = 0;
+static int32_t play_check_sum      = 0;
+static uint16_t play_check_samples = 0;
+
+void jig_play_check(uint8_t slot)
+{
+    jig_store_load();
+
+    uint8_t piece = 0;
+    if (!jig_gain_piece(piece))
+    {
+        Serial.println("   play check: no gain pass in the store");
+        return;
+    }
+
+    play_check_active  = true;
+    play_check_hinted  = false;
+    play_check_state   = PlayCheck::Empty;
+    play_check_slot    = slot;
+    play_check_piece   = piece;
+    play_check_orient  = jig_best_orient(0, piece);
+    play_check_idle    = 0;
+    play_check_samples = 0;
+    jig_plateau_reset();
+
+    Serial.print("\n--- PLAY CHECK, slot ");
+    Serial.print(static_cast<int>(slot) + 1);
+    Serial.println(" ---");
+    Serial.print("   reference: ");
+    Serial.print(JIG_TYPE_HINTS[0]);
+    Serial.print(" piece ");
+    Serial.print(static_cast<int>(piece) + 1);
+    Serial.print(", pose ");
+    Serial.print(jig_orientation_hint(play_check_orient));
+    Serial.print(", ");
+    Serial.println(jig_mark_edge_hint(play_check_orient));
+    Serial.println("   leave it empty, holding still");
+}
+
+bool jig_play_check_active()
+{
+    return play_check_active;
+}
+
+void jig_play_check_cancel()
+{
+    play_check_active = false;
+    jig_plateau_reset();
+}
+
+void jig_play_check_poll()
+{
+    if (!play_check_active)
+    {
+        return;
+    }
+
+    int16_t mean = 0;
+    if (!jig_read_slot(play_check_slot, mean))
+    {
+        Serial.println("   read FAIL, retrying");
+        return;
+    }
+
+    if (play_check_state == PlayCheck::Empty)
+    {
+        const uint16_t expected = jig_ref_for(play_check_slot);
+        if (expected != 0 && jig_gap(mean, expected) > static_cast<int32_t>(JIG_IDLE_PLAUSIBLE))
+        {
+            jig_plateau_reset();
+            if (!play_check_hinted)
+            {
+                play_check_hinted = true;
+                Serial.print("   idle reads ");
+                Serial.print(mean);
+                Serial.print(", expected about ");
+                Serial.print(expected);
+                Serial.println(": remove the piece, or any key to cancel");
+            }
+            return;
+        }
+        play_check_hinted = false;
+
+        jig_plateau_add(mean);
+        if (!jig_plateau_stable())
+        {
+            return;
+        }
+
+        play_check_idle  = static_cast<uint16_t>(jig_plateau_mean());
+        play_check_state = PlayCheck::Arm;
+        jig_plateau_reset();
+
+        Serial.print("   idle ");
+        Serial.print(play_check_idle);
+        Serial.print(": place the piece in that pose, hold it still to start");
+        return;
+    }
+
+    if (play_check_state == PlayCheck::Arm)
+    {
+        if (jig_gap(mean, play_check_idle) < static_cast<int32_t>(JIG_PRESENT_DELTA))
+        {
+            jig_plateau_reset();
+            return;
+        }
+
+        jig_plateau_add(mean);
+        if (!jig_plateau_stable())
+        {
+            return;
+        }
+
+        play_check_state   = PlayCheck::Walk;
+        play_check_start   = millis();
+        play_check_min     = mean;
+        play_check_max     = mean;
+        play_check_sum     = mean;
+        play_check_samples = 1;
+        jig_plateau_reset();
+
+        Serial.print("   window open: walk it around the four corners for ");
+        Serial.print(JIG_PLAY_WINDOW_MS / 1000);
+        Serial.println(" s");
+        return;
+    }
+
+    if (jig_gap(mean, play_check_idle) < static_cast<int32_t>(JIG_PRESENT_DELTA))
+    {
+        play_check_state = PlayCheck::Arm;
+        jig_plateau_reset();
+        Serial.println("   piece left the slot: window restarts when it is back");
+        return;
+    }
+
+    play_check_min = mean < play_check_min ? mean : play_check_min;
+    play_check_max = mean > play_check_max ? mean : play_check_max;
+    play_check_sum += mean;
+    ++play_check_samples;
+
+    if ((millis() - play_check_start) < JIG_PLAY_WINDOW_MS)
+    {
+        return;
+    }
+
+    const int16_t value   = static_cast<int16_t>(play_check_sum / play_check_samples);
+    const uint16_t spread = static_cast<uint16_t>(play_check_max - play_check_min);
+    const int32_t deviate = jig_gap(value, play_check_idle);
+    int32_t fraction = deviate == 0 ?
+                           JIG_PLAY_PERMILLE :
+                           static_cast<int32_t>((static_cast<int64_t>(spread) * 500) / deviate);
+    if (fraction < JIG_PLAY_PERMILLE)
+    {
+        fraction = JIG_PLAY_PERMILLE;
+    }
+
+    Serial.print("   play ");
+    Serial.print(fraction / 10);
+    Serial.print('.');
+    Serial.print(fraction % 10);
+    Serial.print("%  spread ");
+    Serial.print(spread);
+    Serial.print("  mean ");
+    Serial.print(value);
+    Serial.print("  idle ");
+    Serial.println(play_check_idle);
+
+    play_check_active = false;
+    jig_plateau_reset();
+}
+
 /* Stepping back one capture: the pose comes back on screen and the operator
  * can place it again. Finer than restarting a whole piece when only the last
  * orientation was captured badly */

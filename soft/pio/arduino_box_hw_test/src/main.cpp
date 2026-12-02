@@ -125,6 +125,20 @@ void loop()
          * for each reading and drops it again, so re-latching it would bring
          * back the warm board this change exists to avoid */
 
+        if (jig_play_check_active())
+        {
+            /* Read-only walk check: measures and prints, never records */
+            jig_play_check_poll();
+            return;
+        }
+
+        if (jig_gain_check_active())
+        {
+            /* Read-only: the check measures and prints, it never records */
+            jig_gain_check_poll();
+            return;
+        }
+
         if (jig_active)
         {
             /* One reading per pass, and a reading raises and drops the rail
