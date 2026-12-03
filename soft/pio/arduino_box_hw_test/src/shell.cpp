@@ -264,12 +264,12 @@ void shell_handle_usb_commands()
         /* The gain check runs from the polling loop; any key stops it, so a
          * sensor that shifted the idle more than the guard allows cannot
          * trap the operator in "remove the piece" forever */
-        if (jig_tune_active())
+        if (tune_is_active())
         {
             if (incoming != '\n' && incoming != '\r')
             {
                 Serial.println();
-                jig_tune_key(static_cast<char>(incoming));
+                tune_key(static_cast<char>(incoming));
             }
             continue;
         }
@@ -542,7 +542,7 @@ void shell_handle_usb_commands()
             const uint8_t slot = shell_ask_slot("tune");
             if (slot != 0)
             {
-                jig_tune_begin(static_cast<uint8_t>(slot - 1));
+                tune_begin(static_cast<uint8_t>(slot - 1));
             }
             break;
         }

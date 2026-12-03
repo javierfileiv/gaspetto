@@ -26,9 +26,9 @@
 /* Played pieces in campaign order: the 4 mm magnets first, because their
  * larger field gives the best signal to noise and a wrong magnet in that
  * batch shows up within the first minutes */
-constexpr uint8_t JIG_TYPE_COUNT = 4;
+constexpr uint8_t TUNE_TYPE_COUNT = 4;
 
-static const BoxPieceId JIG_TYPES[JIG_TYPE_COUNT] = {
+static const BoxPieceId JIG_TYPES[TUNE_TYPE_COUNT] = {
     BoxPieceId::FORWARD,
     BoxPieceId::TURN_LEFT,
     BoxPieceId::TURN_RIGHT,
@@ -41,7 +41,7 @@ static const BoxPieceId JIG_TYPES[JIG_TYPE_COUNT] = {
  * describes. The bands ascend with the raw reading, and this batch reads the
  * greens lowest and the blues highest, which is why the band order below is
  * not the historical one: BAND_TO_PIECE in piece_decode.h carries the same */
-static const char *const JIG_TYPE_HINTS[JIG_TYPE_COUNT] = {
+static const char *const TUNE_TYPE_HINTS[TUNE_TYPE_COUNT] = {
     "green 4mm",  /* FORWARD: band 0, the most negative */
     "blue 4mm",   /* TURN_LEFT: band 4, the most positive */
     "yellow 1mm", /* TURN_RIGHT: band 1, the weak negative */
@@ -87,15 +87,15 @@ constexpr uint8_t JIG_KEY_SLOT_IDLE = 0xFE; /* idle taken for the gain pass in a
 /* Detector thresholds, in counts. The weakest piece reads about 600 counts
  * away from idle, so 200 separates it from an empty slot with margin while
  * still catching a piece landing slightly off centre */
-constexpr uint16_t JIG_PRESENT_DELTA = 200;
+constexpr uint16_t TUNE_PRESENT_DELTA = 200;
 
 /* A plateau is six readings whose span stays inside 40 counts: one reading
  * is a fifteen sample mean already, and 40 counts is under 2 % of the
  * weakest piece, so the window can lock on a reading that drifts by a few
  * counts while the piece settles. A wild reading leaves the window after six
  * polls instead of poisoning it */
-constexpr uint8_t JIG_STABLE_COUNT = 6;
-constexpr uint16_t JIG_STABLE_SPAN = 40;
+constexpr uint8_t TUNE_STABLE_COUNT = 6;
+constexpr uint16_t TUNE_STABLE_SPAN = 40;
 
 /* How far a reading may sit from the expected idle and still be accepted as
  * an idle level. A piece left in the slot reads hundreds of counts away, so
@@ -165,12 +165,12 @@ constexpr uint8_t JIG_ROTATION_PROBE_PIECES = 3;
  * sizes used here it is about the difference between two magnet lengths */
 constexpr int32_t JIG_SUSPECT_PERMILLE = 200;
 
-constexpr uint16_t JIG_ROUND_STEP = 5;
+constexpr uint16_t TUNE_ROUND_STEP = 5;
 
 /* No real reading sits below this: clamping the first column here keeps a
  * strong FORWARD piece from being decoded as INVALID when the computed band
  * start lands above it, while a dead sensor still reads under it */
-constexpr uint16_t JIG_FORWARD_FLOOR = 6900;
+constexpr uint16_t TUNE_FORWARD_FLOOR = 6900;
 
 /* Room for the whole campaign plus redoes: 80 census poses, 20 idles, 20
  * gains and 20 plays, and repeating a placement replaces the capture it
@@ -258,9 +258,9 @@ static uint16_t import_errors  = 0;
  * extreme stayed in it forever and the capture could not happen again. A
  * window keeps only recent readings, so a piece that drifts while settling
  * locks as soon as it holds still */
-static int16_t window[JIG_STABLE_COUNT] = {};
-static uint8_t window_count             = 0;
-static uint8_t window_next              = 0;
+static int16_t window[TUNE_STABLE_COUNT] = {};
+static uint8_t window_count              = 0;
+static uint8_t window_next               = 0;
 
 /* Defined further down: the flash journal needs the store, and the store
  * reports to the journal after every change, so the two refer to each other */
@@ -424,7 +424,7 @@ static int32_t jig_deviation(const JigCapture *capture)
     return static_cast<int32_t>(capture->mean) - static_cast<int32_t>(capture->ref);
 }
 
-static int32_t jig_gap(int32_t left, int32_t right)
+static int32_t tune_gap(int32_t left, int32_t right)
 {
     return left > right ? left - right : right - left;
 }
@@ -456,7 +456,7 @@ static int32_t jig_play_permille(uint8_t slot)
         return JIG_PLAY_PERMILLE;
     }
 
-    const int32_t deviation = jig_gap(play->mean, play->ref);
+    const int32_t deviation = tune_gap(play->mean, play->ref);
     if (deviation == 0)
     {
         return JIG_PLAY_PERMILLE;
@@ -786,7 +786,7 @@ static bool jig_next_target(JigTarget &target)
      * every orientation still worth asking for. The idle is re-measured per
      * type so a census spread over several minutes never compares a reading
      * against an idle taken ten minutes earlier */
-    for (uint8_t type = 0; type < JIG_TYPE_COUNT; ++type)
+    for (uint8_t type = 0; type < TUNE_TYPE_COUNT; ++type)
     {
         if (jig_missing(JigKind::Idle, type, 0, 0, JIG_REFERENCE_SLOT))
         {
@@ -843,7 +843,7 @@ static bool jig_next_target(JigTarget &target)
 /* Reading and detector */
 /* ========================================== */
 
-static bool jig_read_slot(uint8_t slot, int16_t &mean)
+static bool tune_read_slot(uint8_t slot, int16_t &mean)
 {
     const AdsTestEntry &entry = ADS_TESTS[slot / 4];
     const uint8_t channel     = static_cast<uint8_t>(slot % 4);
@@ -856,7 +856,7 @@ static bool jig_read_slot(uint8_t slot, int16_t &mean)
     return ads_read_single_ended_mean(&entry, channel, mean);
 }
 
-static void jig_plateau_reset()
+static void tune_plateau_reset()
 {
     window_count = 0;
     window_next  = 0;
@@ -874,34 +874,34 @@ static void jig_play_reset()
     play_slot        = 0;
 }
 
-static void jig_plateau_add(int16_t mean)
+static void tune_plateau_add(int16_t mean)
 {
     window[window_next] = mean;
-    window_next         = static_cast<uint8_t>((window_next + 1) % JIG_STABLE_COUNT);
-    if (window_count < JIG_STABLE_COUNT)
+    window_next         = static_cast<uint8_t>((window_next + 1) % TUNE_STABLE_COUNT);
+    if (window_count < TUNE_STABLE_COUNT)
     {
         ++window_count;
     }
 }
 
-static bool jig_plateau_stable()
+static bool tune_plateau_stable()
 {
-    if (window_count < JIG_STABLE_COUNT)
+    if (window_count < TUNE_STABLE_COUNT)
     {
         return false;
     }
 
     int16_t lowest  = window[0];
     int16_t highest = window[0];
-    for (uint8_t index = 1; index < JIG_STABLE_COUNT; ++index)
+    for (uint8_t index = 1; index < TUNE_STABLE_COUNT; ++index)
     {
         lowest  = window[index] < lowest ? window[index] : lowest;
         highest = window[index] > highest ? window[index] : highest;
     }
-    return static_cast<uint16_t>(highest - lowest) <= JIG_STABLE_SPAN;
+    return static_cast<uint16_t>(highest - lowest) <= TUNE_STABLE_SPAN;
 }
 
-static int16_t jig_plateau_mean()
+static int16_t tune_plateau_mean()
 {
     int32_t sum = 0;
     for (uint8_t index = 0; index < window_count; ++index)
@@ -937,7 +937,7 @@ static void jig_print_progress()
     uint16_t gainDone   = 0;
     uint16_t playDone   = 0;
 
-    for (uint8_t type = 0; type < JIG_TYPE_COUNT; ++type)
+    for (uint8_t type = 0; type < TUNE_TYPE_COUNT; ++type)
     {
         const uint8_t orientations = jig_orientations_for(type);
         censusPlan += static_cast<uint16_t>(JIG_PIECES_PER_TYPE) * orientations;
@@ -993,14 +993,14 @@ static void jig_print_target(const JigTarget &target)
         if (target.type != JIG_KEY_SLOT_IDLE)
         {
             Serial.print(" before ");
-            Serial.print(JIG_TYPE_HINTS[target.type]);
+            Serial.print(TUNE_TYPE_HINTS[target.type]);
         }
         Serial.println(": leave it empty, holding still");
         break;
 
     case JigKind::Census: {
         Serial.print("   [census] ");
-        Serial.print(JIG_TYPE_HINTS[target.type]);
+        Serial.print(TUNE_TYPE_HINTS[target.type]);
         Serial.print(", piece ");
         Serial.print(static_cast<int>(target.piece) + 1);
         Serial.print('/');
@@ -1023,7 +1023,7 @@ static void jig_print_target(const JigTarget &target)
         Serial.print('/');
         Serial.print(JIG_SLOT_COUNT);
         Serial.print(": empty first, then ");
-        Serial.print(JIG_TYPE_HINTS[0]);
+        Serial.print(TUNE_TYPE_HINTS[0]);
         Serial.print(", piece ");
         Serial.print(static_cast<int>(target.piece) + 1);
         Serial.println(" (text readable)");
@@ -1036,7 +1036,7 @@ static void jig_print_target(const JigTarget &target)
         Serial.print('/');
         Serial.print(JIG_SLOT_COUNT);
         Serial.print(": ");
-        Serial.print(JIG_TYPE_HINTS[0]);
+        Serial.print(TUNE_TYPE_HINTS[0]);
         Serial.print(", piece ");
         Serial.print(static_cast<int>(target.piece) + 1);
         Serial.print(" (");
@@ -1075,7 +1075,7 @@ static const char *jig_mark_edge_hint(uint8_t orient)
 /* Analysis */
 /* ========================================== */
 
-static uint16_t jig_round5(int32_t value)
+static uint16_t tune_round5(int32_t value)
 {
     if (value <= 0)
     {
@@ -1085,8 +1085,8 @@ static uint16_t jig_round5(int32_t value)
     {
         return 65530;
     }
-    return static_cast<uint16_t>(((value + (JIG_ROUND_STEP / 2)) / JIG_ROUND_STEP) *
-                                 JIG_ROUND_STEP);
+    return static_cast<uint16_t>(((value + (TUNE_ROUND_STEP / 2)) / TUNE_ROUND_STEP) *
+                                 TUNE_ROUND_STEP);
 }
 
 static void jig_sort(int32_t *values, uint8_t count)
@@ -1127,7 +1127,7 @@ static bool jig_piece_deviation(uint8_t type, uint8_t piece, int32_t centre, int
             continue;
         }
         const int32_t dev = jig_deviation(capture);
-        const int32_t gap = jig_gap(dev, centre);
+        const int32_t gap = tune_gap(dev, centre);
         if (!any || gap < bestGap)
         {
             best    = dev;
@@ -1187,7 +1187,7 @@ static uint8_t jig_best_orient(uint8_t type, uint8_t piece)
         {
             continue;
         }
-        const int32_t gap = jig_gap(jig_deviation(capture), dev);
+        const int32_t gap = tune_gap(jig_deviation(capture), dev);
         if (!known || gap < bestGap)
         {
             best    = orient;
@@ -1203,7 +1203,7 @@ static void jig_analyse_pieces(JigTypeStats *stats)
 {
     Serial.println("\n--- PIECE ANALYSIS (reference slot 1) ---");
 
-    for (uint8_t type = 0; type < JIG_TYPE_COUNT; ++type)
+    for (uint8_t type = 0; type < TUNE_TYPE_COUNT; ++type)
     {
         int32_t all[JIG_PIECES_PER_TYPE * JIG_ORIENT_COUNT] = {};
         uint8_t allCount                                    = 0;
@@ -1241,7 +1241,7 @@ static void jig_analyse_pieces(JigTypeStats *stats)
         stats[type].rotationMatters = jig_rotation_matters(type);
 
         Serial.print("  ");
-        Serial.print(JIG_TYPE_HINTS[type]);
+        Serial.print(TUNE_TYPE_HINTS[type]);
         Serial.print("  ");
         Serial.print(piecesSeen);
         Serial.print('/');
@@ -1275,7 +1275,7 @@ static void jig_analyse_pieces(JigTypeStats *stats)
         int32_t maxDev = 0;
         for (uint8_t index = 0; index < used; ++index)
         {
-            const int32_t gap = jig_gap(pieceDev[index], median);
+            const int32_t gap = tune_gap(pieceDev[index], median);
             maxDev            = gap > maxDev ? gap : maxDev;
         }
 
@@ -1294,7 +1294,7 @@ static void jig_analyse_pieces(JigTypeStats *stats)
         Serial.print(" rotation ");
         Serial.println(stats[type].rotationMatters ? "matters" : "irrelevant");
 
-        const int32_t magnitude = jig_gap(median, 0);
+        const int32_t magnitude = tune_gap(median, 0);
         const int32_t suspect   = (magnitude * JIG_SUSPECT_PERMILLE) / 1000;
 
         for (uint8_t piece = 0; piece < JIG_PIECES_PER_TYPE; ++piece)
@@ -1304,7 +1304,7 @@ static void jig_analyse_pieces(JigTypeStats *stats)
             {
                 continue;
             }
-            const int32_t gap  = jig_gap(dev, median);
+            const int32_t gap  = tune_gap(dev, median);
             uint8_t bestOrient = 0;
             int32_t bestGap    = 0;
             bool orientKnown   = false;
@@ -1320,7 +1320,7 @@ static void jig_analyse_pieces(JigTypeStats *stats)
                     continue;
                 }
                 const int32_t orientDev = jig_deviation(capture);
-                const int32_t orientGap = jig_gap(orientDev, dev);
+                const int32_t orientGap = tune_gap(orientDev, dev);
                 if (!orientKnown)
                 {
                     orientLow  = orientDev;
@@ -1377,7 +1377,7 @@ static void jig_analyse_pieces(JigTypeStats *stats)
  * then be reported as an overlap without ever saying why */
 static bool jig_order_ok(const JigTypeStats *stats)
 {
-    for (uint8_t type = 0; type < JIG_TYPE_COUNT; ++type)
+    for (uint8_t type = 0; type < TUNE_TYPE_COUNT; ++type)
     {
         if (!stats[type].complete)
         {
@@ -1391,16 +1391,16 @@ static bool jig_order_ok(const JigTypeStats *stats)
 
 static void jig_print_order(const JigTypeStats *stats)
 {
-    int32_t sorted[JIG_TYPE_COUNT] = {};
-    uint8_t order[JIG_TYPE_COUNT]  = {};
+    int32_t sorted[TUNE_TYPE_COUNT] = {};
+    uint8_t order[TUNE_TYPE_COUNT]  = {};
 
-    for (uint8_t type = 0; type < JIG_TYPE_COUNT; ++type)
+    for (uint8_t type = 0; type < TUNE_TYPE_COUNT; ++type)
     {
         sorted[type] = stats[type].median;
         order[type]  = type;
     }
 
-    for (uint8_t i = 1; i < JIG_TYPE_COUNT; ++i)
+    for (uint8_t i = 1; i < TUNE_TYPE_COUNT; ++i)
     {
         const int32_t held    = sorted[i];
         const uint8_t heldKey = order[i];
@@ -1417,9 +1417,9 @@ static void jig_print_order(const JigTypeStats *stats)
 
     Serial.println("\n--- CANONICAL ORDER CHECK ---");
     Serial.print("  measured, ascending: ");
-    for (uint8_t i = 0; i < JIG_TYPE_COUNT; ++i)
+    for (uint8_t i = 0; i < TUNE_TYPE_COUNT; ++i)
     {
-        Serial.print(JIG_TYPE_HINTS[order[i]]);
+        Serial.print(TUNE_TYPE_HINTS[order[i]]);
         Serial.print(" as ");
         Serial.print(scan_label_name(static_cast<int>(JIG_TYPES[order[i]])));
         Serial.print('(');
@@ -1429,7 +1429,7 @@ static void jig_print_order(const JigTypeStats *stats)
         }
         Serial.print(sorted[i]);
         Serial.print(')');
-        Serial.print(i + 1 < JIG_TYPE_COUNT ? "  " : "");
+        Serial.print(i + 1 < TUNE_TYPE_COUNT ? "  " : "");
     }
     Serial.println();
     Serial.println("  expected           : TURN_LEFT < LOOP_CALL < EMPTY < TURN_RIGHT < FORWARD");
@@ -1492,7 +1492,7 @@ static void jig_emit_rows(const JigTypeStats *stats)
     if (jig_gain_piece(refPiece))
     {
         Serial.print("\n   gain pass measured with ");
-        Serial.print(JIG_TYPE_HINTS[0]);
+        Serial.print(TUNE_TYPE_HINTS[0]);
         Serial.print(" piece ");
         Serial.println(static_cast<int>(refPiece) + 1);
     }
@@ -1599,7 +1599,8 @@ static void jig_emit_rows(const JigTypeStats *stats)
              * follows is proportional to the deviation, so the allowance
              * scales with it instead of being a fixed count */
             const int32_t play = static_cast<int32_t>(
-                (static_cast<int64_t>(jig_gap(stats[type].median, 0)) * playPermille[slot]) / 1000);
+                (static_cast<int64_t>(tune_gap(stats[type].median, 0)) * playPermille[slot]) /
+                1000);
 
             centre[cls] =
                 static_cast<int32_t>(ref) +
@@ -1630,7 +1631,7 @@ static void jig_emit_rows(const JigTypeStats *stats)
          * threshold: the sheet names the gesture. The overlap case keeps its
          * own line because no threshold can separate the pieces there */
         gainOff[slot] = (medianGain != 0) &&
-                        (jig_gap(gain, medianGain) * 1000 > medianGain * JIG_GAIN_SPREAD_PERMILLE);
+                        (tune_gap(gain, medianGain) * 1000 > medianGain * JIG_GAIN_SPREAD_PERMILLE);
         playOff[slot] =
             (medianPlay != 0) && (jig_find_play(slot) != nullptr) &&
             (playPermille[slot] * 1000 > medianPlay * (1000 + JIG_GAIN_SPREAD_PERMILLE));
@@ -1650,15 +1651,15 @@ static void jig_emit_rows(const JigTypeStats *stats)
         }
 
         uint16_t row[GASPETTO_ADC_COLS] = {};
-        row[0]                          = jig_round5(centre[0] - half[0]);
-        if (row[0] > JIG_FORWARD_FLOOR)
+        row[0]                          = tune_round5(centre[0] - half[0]);
+        if (row[0] > TUNE_FORWARD_FLOOR)
         {
-            row[0] = JIG_FORWARD_FLOOR;
+            row[0] = TUNE_FORWARD_FLOOR;
         }
         for (uint8_t cls = 1; cls < JIG_CLASS_COUNT; ++cls)
         {
             row[cls] =
-                jig_round5(((centre[cls - 1] + half[cls - 1]) + (centre[cls] - half[cls])) / 2);
+                tune_round5(((centre[cls - 1] + half[cls - 1]) + (centre[cls] - half[cls])) / 2);
         }
         row[GASPETTO_ADC_COLS - 1] = 0xFFFFU;
 
@@ -1790,10 +1791,10 @@ static void jig_emit_rows(const JigTypeStats *stats)
 
                 if (type != 0xFF && stats[type].complete)
                 {
-                    const int32_t play =
-                        static_cast<int32_t>((static_cast<int64_t>(jig_gap(stats[type].median, 0)) *
-                                              playPermille[slot]) /
-                                             1000);
+                    const int32_t play = static_cast<int32_t>(
+                        (static_cast<int64_t>(tune_gap(stats[type].median, 0)) *
+                         playPermille[slot]) /
+                        1000);
                     centre = static_cast<int32_t>(ref) +
                              static_cast<int32_t>(
                                  (static_cast<int64_t>(stats[type].median) * medianGain) / 1000);
@@ -1810,7 +1811,7 @@ static void jig_emit_rows(const JigTypeStats *stats)
                 {
                     Serial.print(scan_label_name(static_cast<int>(JIG_TYPES[type])));
                     Serial.print('/');
-                    Serial.print(JIG_TYPE_HINTS[type]);
+                    Serial.print(TUNE_TYPE_HINTS[type]);
                 }
                 Serial.print(' ');
                 Serial.print(centre);
@@ -1899,7 +1900,7 @@ static void jig_print_idle_history()
                 Serial.print('+');
             }
             Serial.print(delta);
-            if (jig_gap(values[index], median) > JIG_IDLE_SUSPECT)
+            if (tune_gap(values[index], median) > JIG_IDLE_SUSPECT)
             {
                 Serial.print(" <<");
             }
@@ -1916,7 +1917,7 @@ static void jig_print_idle_history()
 
 static void jig_analyse()
 {
-    JigTypeStats stats[JIG_TYPE_COUNT] = {};
+    JigTypeStats stats[TUNE_TYPE_COUNT] = {};
 
     jig_print_idle_history();
     jig_analyse_pieces(stats);
@@ -1986,7 +1987,7 @@ void jig_dump_captures()
             break;
         case JigKind::Census:
             Serial.print("  census ");
-            Serial.print(JIG_TYPE_HINTS[capture.type]);
+            Serial.print(TUNE_TYPE_HINTS[capture.type]);
             Serial.print(" piece ");
             Serial.print(static_cast<int>(capture.piece) + 1);
             Serial.print(" orient ");
@@ -2093,7 +2094,7 @@ void jig_import_begin()
         ref_value[slot] = 0;
     }
     jig_play_reset();
-    jig_plateau_reset();
+    tune_plateau_reset();
 
     Serial.println("   import: send the campaign block, END to finish");
 }
@@ -2184,10 +2185,10 @@ void jig_import_line(const char *line)
         return;
     }
 
-    /* A type index reaches JIG_TYPE_HINTS in the analysis, so an imported
+    /* A type index reaches TUNE_TYPE_HINTS in the analysis, so an imported
      * block must not be able to put an arbitrary byte there */
     const bool typeOk = (kind == 0) ? (type >= 0 && (type <= 3 || type == JIG_KEY_SLOT_IDLE)) :
-                                      (type >= 0 && type < JIG_TYPE_COUNT);
+                                      (type >= 0 && type < TUNE_TYPE_COUNT);
 
     if (kind < 0 || kind > 4 || slot < 0 || slot >= JIG_SLOT_COUNT || orient < 0 ||
         orient >= JIG_ORIENT_COUNT || piece < 0 || piece >= JIG_PIECES_PER_TYPE || !typeOk ||
@@ -2239,7 +2240,7 @@ void jig_start_mode()
     jig_active     = true;
     target_printed = false;
     has_captured   = false;
-    jig_plateau_reset();
+    tune_plateau_reset();
 
     Serial.println("\n--- JIG MODE ---");
     if (capture_count > 0)
@@ -2374,13 +2375,13 @@ void jig_gain_check(uint8_t slot)
     gain_check_slot   = slot;
     gain_check_piece  = piece;
     gain_check_idle   = 0;
-    jig_plateau_reset();
+    tune_plateau_reset();
 
     Serial.print("\n--- GAIN CHECK, slot ");
     Serial.print(static_cast<int>(slot) + 1);
     Serial.println(" ---");
     Serial.print("   leave it empty, holding still; reference is ");
-    Serial.print(JIG_TYPE_HINTS[0]);
+    Serial.print(TUNE_TYPE_HINTS[0]);
     Serial.print(" piece ");
     Serial.println(static_cast<int>(piece) + 1);
 }
@@ -2393,7 +2394,7 @@ bool jig_gain_check_active()
 void jig_gain_check_cancel()
 {
     gain_check_active = false;
-    jig_plateau_reset();
+    tune_plateau_reset();
 }
 
 void jig_gain_check_poll()
@@ -2404,7 +2405,7 @@ void jig_gain_check_poll()
     }
 
     int16_t mean = 0;
-    if (!jig_read_slot(gain_check_slot, mean))
+    if (!tune_read_slot(gain_check_slot, mean))
     {
         Serial.println("   read FAIL, retrying");
         return;
@@ -2413,9 +2414,9 @@ void jig_gain_check_poll()
     if (gain_check_state == GainCheck::Empty)
     {
         const uint16_t expected = jig_ref_for(gain_check_slot);
-        if (expected != 0 && jig_gap(mean, expected) > static_cast<int32_t>(JIG_IDLE_PLAUSIBLE))
+        if (expected != 0 && tune_gap(mean, expected) > static_cast<int32_t>(JIG_IDLE_PLAUSIBLE))
         {
-            jig_plateau_reset();
+            tune_plateau_reset();
             if (!gain_check_hinted)
             {
                 gain_check_hinted = true;
@@ -2429,39 +2430,39 @@ void jig_gain_check_poll()
         }
         gain_check_hinted = false;
 
-        jig_plateau_add(mean);
-        if (!jig_plateau_stable())
+        tune_plateau_add(mean);
+        if (!tune_plateau_stable())
         {
             return;
         }
 
-        gain_check_idle  = static_cast<uint16_t>(jig_plateau_mean());
+        gain_check_idle  = static_cast<uint16_t>(tune_plateau_mean());
         gain_check_state = GainCheck::Piece;
-        jig_plateau_reset();
+        tune_plateau_reset();
 
         Serial.print("   idle ");
         Serial.print(gain_check_idle);
         Serial.print(": place ");
-        Serial.print(JIG_TYPE_HINTS[0]);
+        Serial.print(TUNE_TYPE_HINTS[0]);
         Serial.print(" piece ");
         Serial.print(static_cast<int>(gain_check_piece) + 1);
         Serial.println(" (text readable), holding still");
         return;
     }
 
-    if (jig_gap(mean, gain_check_idle) < static_cast<int32_t>(JIG_PRESENT_DELTA))
+    if (tune_gap(mean, gain_check_idle) < static_cast<int32_t>(TUNE_PRESENT_DELTA))
     {
-        jig_plateau_reset();
+        tune_plateau_reset();
         return;
     }
 
-    jig_plateau_add(mean);
-    if (!jig_plateau_stable())
+    tune_plateau_add(mean);
+    if (!tune_plateau_stable())
     {
         return;
     }
 
-    const int16_t value     = jig_plateau_mean();
+    const int16_t value     = tune_plateau_mean();
     const int32_t deviation = static_cast<int32_t>(value) - static_cast<int32_t>(gain_check_idle);
     const int32_t gain =
         static_cast<int32_t>((static_cast<int64_t>(deviation) * 1000) / gain_check_base);
@@ -2476,7 +2477,7 @@ void jig_gain_check_poll()
     Serial.println(gain_check_base);
 
     gain_check_active = false;
-    jig_plateau_reset();
+    tune_plateau_reset();
 }
 
 /* ========================================== */
@@ -2524,13 +2525,13 @@ void jig_play_check(uint8_t slot)
     play_check_orient  = jig_best_orient(0, piece);
     play_check_idle    = 0;
     play_check_samples = 0;
-    jig_plateau_reset();
+    tune_plateau_reset();
 
     Serial.print("\n--- PLAY CHECK, slot ");
     Serial.print(static_cast<int>(slot) + 1);
     Serial.println(" ---");
     Serial.print("   reference: ");
-    Serial.print(JIG_TYPE_HINTS[0]);
+    Serial.print(TUNE_TYPE_HINTS[0]);
     Serial.print(" piece ");
     Serial.print(static_cast<int>(piece) + 1);
     Serial.print(", pose ");
@@ -2548,7 +2549,7 @@ bool jig_play_check_active()
 void jig_play_check_cancel()
 {
     play_check_active = false;
-    jig_plateau_reset();
+    tune_plateau_reset();
 }
 
 void jig_play_check_poll()
@@ -2559,7 +2560,7 @@ void jig_play_check_poll()
     }
 
     int16_t mean = 0;
-    if (!jig_read_slot(play_check_slot, mean))
+    if (!tune_read_slot(play_check_slot, mean))
     {
         Serial.println("   read FAIL, retrying");
         return;
@@ -2568,9 +2569,9 @@ void jig_play_check_poll()
     if (play_check_state == PlayCheck::Empty)
     {
         const uint16_t expected = jig_ref_for(play_check_slot);
-        if (expected != 0 && jig_gap(mean, expected) > static_cast<int32_t>(JIG_IDLE_PLAUSIBLE))
+        if (expected != 0 && tune_gap(mean, expected) > static_cast<int32_t>(JIG_IDLE_PLAUSIBLE))
         {
-            jig_plateau_reset();
+            tune_plateau_reset();
             if (!play_check_hinted)
             {
                 play_check_hinted = true;
@@ -2584,15 +2585,15 @@ void jig_play_check_poll()
         }
         play_check_hinted = false;
 
-        jig_plateau_add(mean);
-        if (!jig_plateau_stable())
+        tune_plateau_add(mean);
+        if (!tune_plateau_stable())
         {
             return;
         }
 
-        play_check_idle  = static_cast<uint16_t>(jig_plateau_mean());
+        play_check_idle  = static_cast<uint16_t>(tune_plateau_mean());
         play_check_state = PlayCheck::Arm;
-        jig_plateau_reset();
+        tune_plateau_reset();
 
         Serial.print("   idle ");
         Serial.print(play_check_idle);
@@ -2602,14 +2603,14 @@ void jig_play_check_poll()
 
     if (play_check_state == PlayCheck::Arm)
     {
-        if (jig_gap(mean, play_check_idle) < static_cast<int32_t>(JIG_PRESENT_DELTA))
+        if (tune_gap(mean, play_check_idle) < static_cast<int32_t>(TUNE_PRESENT_DELTA))
         {
-            jig_plateau_reset();
+            tune_plateau_reset();
             return;
         }
 
-        jig_plateau_add(mean);
-        if (!jig_plateau_stable())
+        tune_plateau_add(mean);
+        if (!tune_plateau_stable())
         {
             return;
         }
@@ -2620,7 +2621,7 @@ void jig_play_check_poll()
         play_check_max     = mean;
         play_check_sum     = mean;
         play_check_samples = 1;
-        jig_plateau_reset();
+        tune_plateau_reset();
 
         Serial.print("   window open: walk it around the four corners for ");
         Serial.print(JIG_PLAY_WINDOW_MS / 1000);
@@ -2628,10 +2629,10 @@ void jig_play_check_poll()
         return;
     }
 
-    if (jig_gap(mean, play_check_idle) < static_cast<int32_t>(JIG_PRESENT_DELTA))
+    if (tune_gap(mean, play_check_idle) < static_cast<int32_t>(TUNE_PRESENT_DELTA))
     {
         play_check_state = PlayCheck::Arm;
-        jig_plateau_reset();
+        tune_plateau_reset();
         Serial.println("   piece left the slot: window restarts when it is back");
         return;
     }
@@ -2648,7 +2649,7 @@ void jig_play_check_poll()
 
     const int16_t value   = static_cast<int16_t>(play_check_sum / play_check_samples);
     const uint16_t spread = static_cast<uint16_t>(play_check_max - play_check_min);
-    const int32_t deviate = jig_gap(value, play_check_idle);
+    const int32_t deviate = tune_gap(value, play_check_idle);
     int32_t fraction = deviate == 0 ?
                            JIG_PLAY_PERMILLE :
                            static_cast<int32_t>((static_cast<int64_t>(spread) * 500) / deviate);
@@ -2669,7 +2670,7 @@ void jig_play_check_poll()
     Serial.println(play_check_idle);
 
     play_check_active = false;
-    jig_plateau_reset();
+    tune_plateau_reset();
 }
 
 /* ========================================== */
@@ -2847,21 +2848,21 @@ static void tune_overlap_hint(uint8_t lowerType, uint8_t upperType)
     if (lowerType == 0xFF)
     {
         Serial.print("raise the ");
-        Serial.print(JIG_TYPE_HINTS[upperType]);
+        Serial.print(TUNE_TYPE_HINTS[upperType]);
         Serial.print(" minimum with a guide or a stronger magnet");
     }
     else if (upperType == 0xFF)
     {
         Serial.print("lower the ");
-        Serial.print(JIG_TYPE_HINTS[lowerType]);
+        Serial.print(TUNE_TYPE_HINTS[lowerType]);
         Serial.print(" maximum with a weaker magnet or a sensor farther from the slot");
     }
     else
     {
         Serial.print("raise the ");
-        Serial.print(JIG_TYPE_HINTS[upperType]);
+        Serial.print(TUNE_TYPE_HINTS[upperType]);
         Serial.print(" minimum (guide or stronger magnet) or lower the ");
-        Serial.print(JIG_TYPE_HINTS[lowerType]);
+        Serial.print(TUNE_TYPE_HINTS[lowerType]);
         Serial.print(" maximum (weaker magnet)");
     }
     Serial.println("; keep the sensor centred");
@@ -2928,8 +2929,8 @@ static bool tune_check_overlap(uint8_t index)
             tune_type_range(2, neighbourLow, neighbourHigh, neighbourLowIndex, neighbourHighIndex);
         if ((neighbourCount != 0) && (high >= neighbourLow) && (highIndex == index))
         {
-            tune_report_overlap(TUNE_BAND_NAMES[0], JIG_TYPE_HINTS[0], high, highIndex,
-                                TUNE_BAND_NAMES[2], JIG_TYPE_HINTS[2], neighbourLow,
+            tune_report_overlap(TUNE_BAND_NAMES[0], TUNE_TYPE_HINTS[0], high, highIndex,
+                                TUNE_BAND_NAMES[2], TUNE_TYPE_HINTS[2], neighbourLow,
                                 neighbourLowIndex);
             tune_overlap_hint(0, 2);
             reported = true;
@@ -2944,8 +2945,8 @@ static bool tune_check_overlap(uint8_t index)
             tune_type_range(0, neighbourLow, neighbourHigh, neighbourLowIndex, neighbourHighIndex);
         if ((neighbourCount != 0) && (low <= neighbourHigh) && (lowIndex == index))
         {
-            tune_report_overlap(TUNE_BAND_NAMES[0], JIG_TYPE_HINTS[0], neighbourHigh,
-                                neighbourHighIndex, TUNE_BAND_NAMES[2], JIG_TYPE_HINTS[2], low,
+            tune_report_overlap(TUNE_BAND_NAMES[0], TUNE_TYPE_HINTS[0], neighbourHigh,
+                                neighbourHighIndex, TUNE_BAND_NAMES[2], TUNE_TYPE_HINTS[2], low,
                                 lowIndex);
             tune_overlap_hint(0, 2);
             reported = true;
@@ -2953,8 +2954,8 @@ static bool tune_check_overlap(uint8_t index)
         if ((tune_empty_min != 0) && (high >= static_cast<int32_t>(tune_empty_min)) &&
             (highIndex == index))
         {
-            tune_report_overlap(TUNE_BAND_NAMES[2], JIG_TYPE_HINTS[2], high, highIndex, "EMPTY", "",
-                                tune_empty_min, 0xFF);
+            tune_report_overlap(TUNE_BAND_NAMES[2], TUNE_TYPE_HINTS[2], high, highIndex, "EMPTY",
+                                "", tune_empty_min, 0xFF);
             tune_overlap_hint(2, 0xFF);
             reported = true;
         }
@@ -2968,7 +2969,7 @@ static bool tune_check_overlap(uint8_t index)
             (lowIndex == index))
         {
             tune_report_overlap("EMPTY", "", tune_empty_max, 0xFF, TUNE_BAND_NAMES[3],
-                                JIG_TYPE_HINTS[3], low, lowIndex);
+                                TUNE_TYPE_HINTS[3], low, lowIndex);
             tune_overlap_hint(0xFF, 3);
             reported = true;
         }
@@ -2978,8 +2979,8 @@ static bool tune_check_overlap(uint8_t index)
             tune_type_range(1, neighbourLow, neighbourHigh, neighbourLowIndex, neighbourHighIndex);
         if ((neighbourCount != 0) && (high >= neighbourLow) && (highIndex == index))
         {
-            tune_report_overlap(TUNE_BAND_NAMES[3], JIG_TYPE_HINTS[3], high, highIndex,
-                                TUNE_BAND_NAMES[1], JIG_TYPE_HINTS[1], neighbourLow,
+            tune_report_overlap(TUNE_BAND_NAMES[3], TUNE_TYPE_HINTS[3], high, highIndex,
+                                TUNE_BAND_NAMES[1], TUNE_TYPE_HINTS[1], neighbourLow,
                                 neighbourLowIndex);
             tune_overlap_hint(3, 1);
             reported = true;
@@ -2994,8 +2995,8 @@ static bool tune_check_overlap(uint8_t index)
             tune_type_range(3, neighbourLow, neighbourHigh, neighbourLowIndex, neighbourHighIndex);
         if ((neighbourCount != 0) && (low <= neighbourHigh) && (lowIndex == index))
         {
-            tune_report_overlap(TUNE_BAND_NAMES[3], JIG_TYPE_HINTS[3], neighbourHigh,
-                                neighbourHighIndex, TUNE_BAND_NAMES[1], JIG_TYPE_HINTS[1], low,
+            tune_report_overlap(TUNE_BAND_NAMES[3], TUNE_TYPE_HINTS[3], neighbourHigh,
+                                neighbourHighIndex, TUNE_BAND_NAMES[1], TUNE_TYPE_HINTS[1], low,
                                 lowIndex);
             tune_overlap_hint(3, 1);
             reported = true;
@@ -3119,7 +3120,7 @@ static void tune_print_position_prompt()
     if (tune_position == 0)
     {
         Serial.print("place ");
-        Serial.print(JIG_TYPE_HINTS[type]);
+        Serial.print(TUNE_TYPE_HINTS[type]);
         Serial.print(" piece ");
         Serial.print(static_cast<int>(tune_piece(tune_index)) + 1);
         Serial.print("/5 at the centre, hold still");
@@ -3127,7 +3128,7 @@ static void tune_print_position_prompt()
     else
     {
         Serial.print("move ");
-        Serial.print(JIG_TYPE_HINTS[type]);
+        Serial.print(TUNE_TYPE_HINTS[type]);
         Serial.print(" piece ");
         Serial.print(static_cast<int>(tune_piece(tune_index)) + 1);
         Serial.print("/5 to corner ");
@@ -3233,7 +3234,7 @@ static void tune_print_pieces()
         const uint8_t type  = TUNE_TYPES[typeSlot];
         const uint8_t start = static_cast<uint8_t>(typeSlot * TUNE_PIECES);
         Serial.print("     ");
-        tune_print_padded(JIG_TYPE_HINTS[type], 10);
+        tune_print_padded(TUNE_TYPE_HINTS[type], 10);
         for (uint8_t piece = 0; piece < TUNE_PIECES; ++piece)
         {
             const uint8_t index = static_cast<uint8_t>(start + piece);
@@ -3306,11 +3307,11 @@ static void tune_finish()
     const int32_t gapLC = minLC - static_cast<int32_t>(tune_empty_max);
     const int32_t gapTL = minTL - maxLC;
 
-    tune_print_range("FORWARD", JIG_TYPE_HINTS[TUNE_TYPES[0]], type_min[0], type_max[0], 0, false);
-    tune_print_range("TURN_RIGHT", JIG_TYPE_HINTS[TUNE_TYPES[1]], minTR, maxTR, gapTR, true);
+    tune_print_range("FORWARD", TUNE_TYPE_HINTS[TUNE_TYPES[0]], type_min[0], type_max[0], 0, false);
+    tune_print_range("TURN_RIGHT", TUNE_TYPE_HINTS[TUNE_TYPES[1]], minTR, maxTR, gapTR, true);
     tune_print_range("EMPTY", "", tune_empty_min, tune_empty_max, gapE, true);
-    tune_print_range("LOOP_CALL", JIG_TYPE_HINTS[TUNE_TYPES[2]], minLC, maxLC, gapLC, true);
-    tune_print_range("TURN_LEFT", JIG_TYPE_HINTS[TUNE_TYPES[3]], minTL, type_max[3], gapTL, true);
+    tune_print_range("LOOP_CALL", TUNE_TYPE_HINTS[TUNE_TYPES[2]], minLC, maxLC, gapLC, true);
+    tune_print_range("TURN_LEFT", TUNE_TYPE_HINTS[TUNE_TYPES[3]], minTL, type_max[3], gapTL, true);
 
     tune_slot_done[tune_slot] = true;
     tune_slot_fail[tune_slot] = true;
@@ -3330,11 +3331,11 @@ static void tune_finish()
     }
 
     const uint16_t row[GASPETTO_ADC_COLS] = {
-        JIG_FORWARD_FLOOR,
-        jig_round5((maxF + minTR) / 2),
-        jig_round5((maxTR + static_cast<int32_t>(tune_empty_min)) / 2),
-        jig_round5((static_cast<int32_t>(tune_empty_max) + minLC) / 2),
-        jig_round5((maxLC + minTL) / 2),
+        TUNE_FORWARD_FLOOR,
+        tune_round5((maxF + minTR) / 2),
+        tune_round5((maxTR + static_cast<int32_t>(tune_empty_min)) / 2),
+        tune_round5((static_cast<int32_t>(tune_empty_max) + minLC) / 2),
+        tune_round5((maxLC + minTL) / 2),
         0xFFFFU,
     };
 
@@ -3362,7 +3363,7 @@ static void tune_finish()
     tune_phase = TunePhase::Done;
 }
 
-void jig_tune_begin(uint8_t slot)
+void tune_begin(uint8_t slot)
 {
     tune_active     = true;
     tune_phase      = TunePhase::Empty;
@@ -3382,7 +3383,7 @@ void jig_tune_begin(uint8_t slot)
     tune_empty_max     = 0;
     tune_empty_mean    = 0;
     tune_empty_samples = 0;
-    jig_plateau_reset();
+    tune_plateau_reset();
     tune_window_reset();
 
     Serial.println("\n--- BEGIN TUNE REPORT ---");
@@ -3393,12 +3394,12 @@ void jig_tune_begin(uint8_t slot)
     tune_led_set(TuneLed::Waiting);
 }
 
-bool jig_tune_active()
+bool tune_is_active()
 {
     return tune_active;
 }
 
-void jig_tune_key(char key)
+void tune_key(char key)
 {
     if (!tune_active)
     {
@@ -3408,7 +3409,7 @@ void jig_tune_key(char key)
     if (key == 'q')
     {
         tune_active = false;
-        jig_plateau_reset();
+        tune_plateau_reset();
         tune_window_reset();
         tune_led_set(TuneLed::Off);
         Serial.println("   tune stopped");
@@ -3443,12 +3444,12 @@ void jig_tune_key(char key)
         tune_redo_start = start;
         tune_redo_end   = static_cast<uint8_t>(start + TUNE_PIECES);
         tune_prompted   = false;
-        jig_plateau_reset();
+        tune_plateau_reset();
         tune_window_reset();
         tune_wait_clear = true;
         tune_led_set(TuneLed::Left);
         Serial.print("   redo ");
-        Serial.print(JIG_TYPE_HINTS[type]);
+        Serial.print(TUNE_TYPE_HINTS[type]);
         Serial.println(" 1/5 to 5/5, the other types are kept");
         return;
     }
@@ -3466,7 +3467,7 @@ void jig_tune_key(char key)
             return;
         }
         tune_prompted = false;
-        jig_plateau_reset();
+        tune_plateau_reset();
         tune_window_reset();
         tune_led_set(TuneLed::Waiting);
         if (tune_phase == TunePhase::Piece)
@@ -3488,7 +3489,7 @@ void jig_tune_key(char key)
         {
             --tune_position;
             tune_prompted = false;
-            jig_plateau_reset();
+            tune_plateau_reset();
             tune_window_reset();
             tune_led_set(TuneLed::Waiting);
             Serial.println("   back to the previous corner");
@@ -3529,7 +3530,7 @@ void jig_tune_key(char key)
             return;
         }
         tune_prompted = false;
-        jig_plateau_reset();
+        tune_plateau_reset();
         tune_window_reset();
         tune_led_set(tune_wait_clear ? TuneLed::Left : TuneLed::Waiting);
         Serial.println("   back to the previous measurement");
@@ -3539,7 +3540,7 @@ void jig_tune_key(char key)
     Serial.println("   tune: n redo, b previous, 1-4 redo a type, a array, q stop");
 }
 
-void jig_tune_poll()
+void tune_poll()
 {
     if (!tune_active || tune_phase == TunePhase::Done)
     {
@@ -3547,7 +3548,7 @@ void jig_tune_poll()
     }
 
     int16_t mean = 0;
-    if (!jig_read_slot(tune_slot, mean))
+    if (!tune_read_slot(tune_slot, mean))
     {
         Serial.println("   read FAIL, retrying");
         return;
@@ -3556,7 +3557,7 @@ void jig_tune_poll()
     if (!tune_prompted)
     {
         tune_prompted = true;
-        jig_plateau_reset();
+        tune_plateau_reset();
         tune_window_reset();
 
         if (tune_wait_clear)
@@ -3588,10 +3589,10 @@ void jig_tune_poll()
     if (tune_wait_clear)
     {
         if ((tune_empty_mean != 0) &&
-            (jig_gap(mean, tune_empty_mean) >= static_cast<int32_t>(JIG_PRESENT_DELTA)))
+            (tune_gap(mean, tune_empty_mean) >= static_cast<int32_t>(TUNE_PRESENT_DELTA)))
         {
             tune_led_set(TuneLed::Left);
-            jig_plateau_reset();
+            tune_plateau_reset();
             return;
         }
         tune_wait_clear = false;
@@ -3604,8 +3605,8 @@ void jig_tune_poll()
     {
         if (!tune_window_open)
         {
-            jig_plateau_add(mean);
-            if (!jig_plateau_stable())
+            tune_plateau_add(mean);
+            if (!tune_plateau_stable())
             {
                 return;
             }
@@ -3615,7 +3616,7 @@ void jig_tune_poll()
             tune_max         = mean;
             tune_sum         = mean;
             tune_samples     = 1;
-            jig_plateau_reset();
+            tune_plateau_reset();
             tune_led_set(TuneLed::Measuring);
             Serial.println("   empty stable: measuring (2 s), keep it clear");
             return;
@@ -3652,7 +3653,7 @@ void jig_tune_poll()
      * operator is not on a clock, and each corner is captured before the
      * blink asks for the next one */
     if ((tune_empty_mean != 0) &&
-        (jig_gap(mean, tune_empty_mean) < static_cast<int32_t>(JIG_PRESENT_DELTA)))
+        (tune_gap(mean, tune_empty_mean) < static_cast<int32_t>(TUNE_PRESENT_DELTA)))
     {
         if (tune_present_hinted && !tune_leave_hinted)
         {
@@ -3661,7 +3662,7 @@ void jig_tune_poll()
         }
         tune_present_hinted = false;
         tune_led_set(tune_leave_hinted ? TuneLed::Left : TuneLed::Waiting);
-        jig_plateau_reset();
+        tune_plateau_reset();
         return;
     }
     if (!tune_present_hinted)
@@ -3671,15 +3672,15 @@ void jig_tune_poll()
         Serial.println("   piece detected, hold it still");
         tune_led_set(TuneLed::Waiting);
     }
-    jig_plateau_add(mean);
-    if (!jig_plateau_stable())
+    tune_plateau_add(mean);
+    if (!tune_plateau_stable())
     {
         return;
     }
 
-    const int16_t value                          = static_cast<int16_t>(jig_plateau_mean());
+    const int16_t value                          = static_cast<int16_t>(tune_plateau_mean());
     tune_piece_values[tune_index][tune_position] = value;
-    jig_plateau_reset();
+    tune_plateau_reset();
 
     if (tune_position == 0)
     {
@@ -3719,7 +3720,7 @@ void jig_tune_poll()
 
     const uint8_t type = tune_type(tune_index);
     Serial.print("   ");
-    Serial.print(JIG_TYPE_HINTS[type]);
+    Serial.print(TUNE_TYPE_HINTS[type]);
     Serial.print(" ");
     Serial.print(static_cast<int>(tune_piece(tune_index)) + 1);
     Serial.print(": centre ");
@@ -3740,7 +3741,7 @@ void jig_tune_poll()
     Serial.print("  (");
     Serial.print(static_cast<int>(TUNE_POSITIONS));
     Serial.print(" positions, ");
-    Serial.print(static_cast<int>(JIG_STABLE_COUNT));
+    Serial.print(static_cast<int>(TUNE_STABLE_COUNT));
     Serial.println(" samples each)");
 
     if (tune_check_overlap(tune_index))
@@ -3785,7 +3786,7 @@ static void jig_skip_shown()
         Serial.print("   piece ");
         Serial.print(static_cast<int>(shown_target.piece) + 1);
         Serial.print(" written off: ");
-        Serial.println(JIG_TYPE_HINTS[shown_target.type]);
+        Serial.println(TUNE_TYPE_HINTS[shown_target.type]);
     }
     else
     {
@@ -3795,7 +3796,7 @@ static void jig_skip_shown()
     }
 
     target_printed = false;
-    jig_plateau_reset();
+    tune_plateau_reset();
 }
 
 /* The idle level of a slot is the last one recorded for it, so any change to
@@ -3856,7 +3857,7 @@ static void jig_restart_piece(uint8_t type, uint8_t piece)
     jig_rebuild_refs();
 
     Serial.print("   ");
-    Serial.print(JIG_TYPE_HINTS[type]);
+    Serial.print(TUNE_TYPE_HINTS[type]);
     Serial.print(" piece ");
     Serial.print(static_cast<int>(piece) + 1);
     Serial.print(" restarted, ");
@@ -3870,7 +3871,7 @@ static void jig_restart_piece(uint8_t type, uint8_t piece)
     save_asked        = false;
     save_pending      = false;
     jig_store_save();
-    jig_plateau_reset();
+    tune_plateau_reset();
 }
 
 /* Stepping back one capture: the pose comes back on screen and the operator
@@ -3894,7 +3895,7 @@ static void jig_undo_last()
         Serial.println(static_cast<int>(last.slot) + 1);
         break;
     case JigKind::Census:
-        Serial.print(JIG_TYPE_HINTS[last.type]);
+        Serial.print(TUNE_TYPE_HINTS[last.type]);
         Serial.print(" piece ");
         Serial.print(static_cast<int>(last.piece) + 1);
         Serial.print(" orient ");
@@ -3926,7 +3927,7 @@ static void jig_undo_last()
     save_asked     = false;
     save_pending   = false;
     jig_store_save();
-    jig_plateau_reset();
+    tune_plateau_reset();
 }
 
 void jig_run_key(char key)
@@ -4058,12 +4059,12 @@ void jig_poll()
         target_printed  = true;
         idle_rejects    = 0;
         unchanged_polls = 0;
-        jig_plateau_reset();
+        tune_plateau_reset();
         jig_play_reset();
     }
 
     int16_t mean = 0;
-    if (!jig_read_slot(target.slot, mean))
+    if (!tune_read_slot(target.slot, mean))
     {
         Serial.println("   read FAIL, retrying");
         return;
@@ -4078,7 +4079,7 @@ void jig_poll()
             return;
         }
 
-        const bool present = jig_gap(mean, ref) >= static_cast<int32_t>(JIG_PRESENT_DELTA);
+        const bool present = tune_gap(mean, ref) >= static_cast<int32_t>(TUNE_PRESENT_DELTA);
 
         if (!play_active)
         {
@@ -4088,11 +4089,11 @@ void jig_poll()
              * spread */
             if (!present)
             {
-                jig_plateau_reset();
+                tune_plateau_reset();
                 return;
             }
-            jig_plateau_add(mean);
-            if (!jig_plateau_stable())
+            tune_plateau_add(mean);
+            if (!tune_plateau_stable())
             {
                 return;
             }
@@ -4104,7 +4105,7 @@ void jig_poll()
             play_sum         = mean;
             play_samples     = 1;
             play_slot        = target.slot;
-            jig_plateau_reset();
+            tune_plateau_reset();
             Serial.print("   window open: walk it around the four corners for ");
             Serial.print(JIG_PLAY_WINDOW_MS / 1000);
             Serial.println(" s");
@@ -4159,7 +4160,7 @@ void jig_poll()
         capture_now     = false;
         target_printed  = false;
         jig_play_reset();
-        jig_plateau_reset();
+        tune_plateau_reset();
         return;
     }
 
@@ -4172,9 +4173,9 @@ void jig_poll()
         const uint16_t expected = ref_known[target.slot] ? ref_value[target.slot] :
                                                            jig_ref_for(JIG_REFERENCE_SLOT);
         if (!capture_now && expected != 0 &&
-            jig_gap(mean, expected) > static_cast<int32_t>(JIG_IDLE_PLAUSIBLE))
+            tune_gap(mean, expected) > static_cast<int32_t>(JIG_IDLE_PLAUSIBLE))
         {
-            jig_plateau_reset();
+            tune_plateau_reset();
             /* Silence would look like a hang: say what is refused and how to
              * override it, once every few seconds */
             if (idle_rejects < 0xFF)
@@ -4197,13 +4198,13 @@ void jig_poll()
          * against, so it is recorded from a settled plateau and never from a
          * single reading - SPACE only lifts the plausibility guard, it does
          * not let a moving reading through */
-        jig_plateau_add(mean);
-        if (!jig_plateau_stable())
+        tune_plateau_add(mean);
+        if (!tune_plateau_stable())
         {
             return;
         }
 
-        const int16_t value = jig_plateau_mean();
+        const int16_t value = tune_plateau_mean();
         jig_record(JigKind::Idle, target.type, 0, 0, target.slot, value,
                    static_cast<uint16_t>(value), 0);
         Serial.print("   idle measured: ");
@@ -4215,7 +4216,7 @@ void jig_poll()
         unchanged_polls = 0;
         capture_now     = false;
         target_printed  = false;
-        jig_plateau_reset();
+        tune_plateau_reset();
         return;
     }
 
@@ -4229,9 +4230,9 @@ void jig_poll()
     if (!capture_now)
     {
         /* A piece has to be present... */
-        if (jig_gap(mean, ref) < static_cast<int32_t>(JIG_PRESENT_DELTA))
+        if (tune_gap(mean, ref) < static_cast<int32_t>(TUNE_PRESENT_DELTA))
         {
-            jig_plateau_reset();
+            tune_plateau_reset();
             return;
         }
         /* ...and the reading has to have moved since the last capture, since
@@ -4239,7 +4240,7 @@ void jig_poll()
          * centred magnet never moves, so after a few refusals the capture is
          * taken anyway and the prompt says the value did not change */
         if (has_captured && captured_slot == target.slot &&
-            jig_gap(mean, captured_value) < static_cast<int32_t>(JIG_REARM_DELTA))
+            tune_gap(mean, captured_value) < static_cast<int32_t>(JIG_REARM_DELTA))
         {
             if (unchanged_polls < 0xFF)
             {
@@ -4247,7 +4248,7 @@ void jig_poll()
             }
             if (unchanged_polls < JIG_STUCK_POLLS)
             {
-                jig_plateau_reset();
+                tune_plateau_reset();
                 return;
             }
             if (unchanged_polls == JIG_STUCK_POLLS)
@@ -4263,13 +4264,13 @@ void jig_poll()
         }
     }
 
-    jig_plateau_add(mean);
-    if (!jig_plateau_stable())
+    tune_plateau_add(mean);
+    if (!tune_plateau_stable())
     {
         return;
     }
 
-    const int16_t value    = jig_plateau_mean();
+    const int16_t value    = tune_plateau_mean();
     const int32_t captured = static_cast<int32_t>(value) - static_cast<int32_t>(ref);
 
     jig_record(target.kind, target.type, target.piece, target.orient, target.slot, value, ref, 0);
@@ -4289,7 +4290,7 @@ void jig_poll()
     unchanged_polls = 0;
     capture_now     = false;
     target_printed  = false;
-    jig_plateau_reset();
+    tune_plateau_reset();
 
     if (target.kind == JigKind::Census)
     {
