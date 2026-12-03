@@ -429,6 +429,45 @@ static int32_t jig_gap(int32_t left, int32_t right)
     return left > right ? left - right : right - left;
 }
 
+/* The play of a slot, whatever the piece orientation: the fraction only needs
+ * the walk's spread and its mean, and a census redone later may name another
+ * best pose */
+static const JigCapture *jig_find_play(uint8_t slot)
+{
+    for (uint16_t index = 0; index < capture_count; ++index)
+    {
+        const JigCapture &capture = captures[index];
+        if (capture.kind == JigKind::Play && capture.slot == slot)
+        {
+            return &capture;
+        }
+    }
+    return nullptr;
+}
+
+/* Position allowance of a slot, in per mille of the type's deviation: half
+ * the walk's spread over the deviation the reference piece produces there.
+ * The 12 % floor keeps a short walk from thinning the bands */
+static int32_t jig_play_permille(uint8_t slot)
+{
+    const JigCapture *play = jig_find_play(slot);
+    if (play == nullptr || play->spread == 0)
+    {
+        return JIG_PLAY_PERMILLE;
+    }
+
+    const int32_t deviation = jig_gap(play->mean, play->ref);
+    if (deviation == 0)
+    {
+        return JIG_PLAY_PERMILLE;
+    }
+
+    const int32_t permille =
+        static_cast<int32_t>((static_cast<int64_t>(play->spread) * 500) / deviation);
+
+    return permille > JIG_PLAY_PERMILLE ? permille : JIG_PLAY_PERMILLE;
+}
+
 /* ========================================== */
 /* Flash journal */
 /* ========================================== */
@@ -1484,7 +1523,27 @@ static void jig_emit_rows(const JigTypeStats *stats)
     jig_sort(sortedGains, gainCount);
     const int32_t medianGain = jig_median(sortedGains, gainCount);
 
+    /* Play fractions: each slot's own walk, and the median to tell a slot
+     * that reads far more position-sensitive than the others */
+    int32_t playPermille[JIG_SLOT_COUNT] = {};
+    int32_t sortedPlays[JIG_SLOT_COUNT]  = {};
+    uint8_t playCount                    = 0;
+    for (uint8_t slot = 0; slot < JIG_SLOT_COUNT; ++slot)
+    {
+        playPermille[slot] = jig_play_permille(slot);
+        if (jig_find_play(slot) != nullptr)
+        {
+            sortedPlays[playCount++] = playPermille[slot];
+        }
+    }
+    jig_sort(sortedPlays, playCount);
+    const int32_t medianPlay = jig_median(sortedPlays, playCount);
+
     bool flagged[JIG_SLOT_COUNT] = {};
+    bool gainOff[JIG_SLOT_COUNT] = {};
+    bool playOff[JIG_SLOT_COUNT] = {};
+    bool overlap[JIG_SLOT_COUNT] = {};
+    bool tight[JIG_SLOT_COUNT]   = {};
 
     Serial.println("\n--- SLOT GAINS ---");
 
@@ -1505,7 +1564,11 @@ static void jig_emit_rows(const JigTypeStats *stats)
         Serial.print(gain / 1000);
         Serial.print('.');
         Serial.print((gain % 1000) / 10);
-        Serial.print("  ");
+        Serial.print("  play ");
+        Serial.print(playPermille[slot] / 10);
+        Serial.print('.');
+        Serial.print(playPermille[slot] % 10);
+        Serial.print("%  ");
 
         if (ref == 0 || gain == 0 || !stats[0].complete)
         {
@@ -1536,7 +1599,7 @@ static void jig_emit_rows(const JigTypeStats *stats)
              * follows is proportional to the deviation, so the allowance
              * scales with it instead of being a fixed count */
             const int32_t play = static_cast<int32_t>(
-                (static_cast<int64_t>(jig_gap(stats[type].median, 0)) * JIG_PLAY_PERMILLE) / 1000);
+                (static_cast<int64_t>(jig_gap(stats[type].median, 0)) * playPermille[slot]) / 1000);
 
             centre[cls] =
                 static_cast<int32_t>(ref) +
@@ -1563,26 +1626,35 @@ static void jig_emit_rows(const JigTypeStats *stats)
                 smallest = gap;
             }
         }
+        /* A wide play or a gain clearly off the others is bench work, not a
+         * threshold: the sheet names the gesture. The overlap case keeps its
+         * own line because no threshold can separate the pieces there */
+        gainOff[slot] = (medianGain != 0) &&
+                        (jig_gap(gain, medianGain) * 1000 > medianGain * JIG_GAIN_SPREAD_PERMILLE);
+        playOff[slot] =
+            (medianPlay != 0) && (jig_find_play(slot) != nullptr) &&
+            (playPermille[slot] * 1000 > medianPlay * (1000 + JIG_GAIN_SPREAD_PERMILLE));
+
         if (!usable)
         {
+            overlap[slot] = true;
             flagged[slot] = true;
             Serial.println("[OVERLAP, compiled row kept]");
             continue;
         }
 
-        /* Reported when the margins are too thin for the rail's wander and a
-         * piece landing off centre, or when this sensor sees a clearly
-         * different field than the others: both are fixed on the bench, not
-         * by a threshold */
-        const bool gainOff = (medianGain != 0) && (jig_gap(gain, medianGain) * 1000 >
-                                                   medianGain * JIG_GAIN_SPREAD_PERMILLE);
-        if (smallest < JIG_TIGHT_GAP || gainOff)
+        tight[slot] = smallest < JIG_TIGHT_GAP;
+        if (tight[slot] || gainOff[slot] || playOff[slot])
         {
             flagged[slot] = true;
         }
 
         uint16_t row[GASPETTO_ADC_COLS] = {};
         row[0]                          = jig_round5(centre[0] - half[0]);
+        if (row[0] > JIG_FORWARD_FLOOR)
+        {
+            row[0] = JIG_FORWARD_FLOOR;
+        }
         for (uint8_t cls = 1; cls < JIG_CLASS_COUNT; ++cls)
         {
             row[cls] =
@@ -1676,18 +1748,37 @@ static void jig_emit_rows(const JigTypeStats *stats)
                 Serial.println("no gain measured");
                 continue;
             }
-            if (gains[slot] < medianGain)
+            if (gainOff[slot] && gains[slot] < medianGain)
             {
                 Serial.println("reads low: bring the sensor closer");
             }
-            else if (gains[slot] > medianGain)
+            else if (gainOff[slot] && gains[slot] > medianGain)
             {
                 Serial.println("reads high: move the sensor away");
             }
             else
             {
-                Serial.println("gain is fine: the pieces themselves are too close here");
+                Serial.println("gain is fine");
             }
+
+            Serial.print("            play ");
+            Serial.print(playPermille[slot] / 10);
+            Serial.print('.');
+            Serial.print(playPermille[slot] % 10);
+            Serial.print("%");
+            if (playOff[slot])
+            {
+                Serial.print("  << position range wide: centre the sensor in the slot");
+            }
+            if (overlap[slot])
+            {
+                Serial.print("  << bands overlap: the pieces are too close here");
+            }
+            if (tight[slot] && !overlap[slot])
+            {
+                Serial.print("  << bands tight: pieces close, or play still wide");
+            }
+            Serial.println();
 
             Serial.print("            idle ");
             Serial.print(ref);
@@ -1699,9 +1790,10 @@ static void jig_emit_rows(const JigTypeStats *stats)
 
                 if (type != 0xFF && stats[type].complete)
                 {
-                    const int32_t play = static_cast<int32_t>(
-                        (static_cast<int64_t>(jig_gap(stats[type].median, 0)) * JIG_PLAY_PERMILLE) /
-                        1000);
+                    const int32_t play =
+                        static_cast<int32_t>((static_cast<int64_t>(jig_gap(stats[type].median, 0)) *
+                                              playPermille[slot]) /
+                                             1000);
                     centre = static_cast<int32_t>(ref) +
                              static_cast<int32_t>(
                                  (static_cast<int64_t>(stats[type].median) * medianGain) / 1000);
@@ -2504,7 +2596,7 @@ void jig_play_check_poll()
 
         Serial.print("   idle ");
         Serial.print(play_check_idle);
-        Serial.print(": place the piece in that pose, hold it still to start");
+        Serial.println(": place the piece in that pose, hold it still to start");
         return;
     }
 
@@ -3113,6 +3205,23 @@ static void tune_print_range(const char *band, const char *hint, int32_t low, in
     Serial.println();
 }
 
+/* Print one row exactly as it is pasted into the table, so the operator does
+ * not have to rebuild the braces and the slot comment by hand */
+static void tune_print_row_line(uint8_t slot, const uint16_t *row, const char *comment)
+{
+    Serial.print("   /* slot ");
+    Serial.print(static_cast<int>(slot) + 1);
+    Serial.print(" */ { ");
+    for (uint8_t column = 0; column < GASPETTO_ADC_COLS; ++column)
+    {
+        Serial.print(row[column]);
+        Serial.print(column + 1 < GASPETTO_ADC_COLS ? ", " : " }");
+    }
+    Serial.print(", /* ");
+    Serial.print(comment);
+    Serial.println(" */");
+}
+
 /* Individual ranges of the five pieces of each type: a piece whose halves
  * are far from its four siblings is the one to inspect for a magnet that
  * moved or an orientation that was not the marked one */
@@ -3149,6 +3258,7 @@ static void tune_print_pieces()
 static void tune_print_redo_help()
 {
     Serial.println("   redo a type: 1 green, 2 yellow, 3 red, 4 blue; q stop");
+    Serial.println("--- END TUNE REPORT ---");
 }
 
 static void tune_finish()
@@ -3211,7 +3321,8 @@ static void tune_finish()
         {
             tune_rows[tune_slot][column] = GASPETTO_ADC_SLOT_THRESHOLDS[tune_slot][column];
         }
-        Serial.println("   OVERLAP, compiled row kept");
+        Serial.println("   OVERLAP, no row generated; the compiled row is kept:");
+        tune_print_row_line(tune_slot, tune_rows[tune_slot], "compiled");
         tune_print_pieces();
         tune_print_redo_help();
         tune_phase = TunePhase::Done;
@@ -3233,22 +3344,18 @@ static void tune_finish()
     }
     tune_slot_fail[tune_slot] = false;
 
-    Serial.print("   row { ");
-    for (uint8_t column = 0; column < GASPETTO_ADC_COLS; ++column)
-    {
-        Serial.print(row[column]);
-        Serial.print(column + 1 < GASPETTO_ADC_COLS ? ", " : " }");
-    }
     const int32_t smallest  = gapTR < gapE ? gapTR : gapE;
     const int32_t smallest2 = gapLC < gapTL ? gapLC : gapTL;
-    Serial.print("  gap ");
+    const bool tight = (gapTR < TUNE_MIN_GAP) || (gapE < TUNE_MIN_GAP) || (gapLC < TUNE_MIN_GAP) ||
+                       (gapTL < TUNE_MIN_GAP);
+    Serial.print("   gap ");
     Serial.print(smallest < smallest2 ? smallest : smallest2);
-    if ((gapTR < TUNE_MIN_GAP) || (gapE < TUNE_MIN_GAP) || (gapLC < TUNE_MIN_GAP) ||
-        (gapTL < TUNE_MIN_GAP))
+    if (tight)
     {
         Serial.print("  << tight");
     }
     Serial.println();
+    tune_print_row_line(tune_slot, row, tight ? "tuned, tight" : "tuned");
 
     tune_print_pieces();
     tune_print_redo_help();
@@ -3278,7 +3385,8 @@ void jig_tune_begin(uint8_t slot)
     jig_plateau_reset();
     tune_window_reset();
 
-    Serial.print("\n--- TUNE, slot ");
+    Serial.println("\n--- BEGIN TUNE REPORT ---");
+    Serial.print("--- TUNE, slot ");
     Serial.print(static_cast<int>(slot) + 1);
     Serial.println(" ---");
     Serial.println("   pieces 1-5 in order, orientation mark the same");
