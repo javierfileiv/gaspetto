@@ -88,45 +88,11 @@ void shell_delay_with_usb(uint32_t totalMs);
 const char *scan_label_name(int index);
 
 /* ========================================== */
-/* jig.cpp - piece census and slot gain campaign */
+/* tune.cpp - empirical per-slot tune */
 /* ========================================== */
-/* Measures every piece once in one slot, then one piece across the board to
- * get each slot's gain, and derives the per-slot rows from the two. No
- * keypress during the campaign: the reading says when a piece is in */
-extern bool jig_active;
-
-void jig_start_mode();
-void jig_stop_mode();
-void jig_clear_captures();
-void jig_forget_slot(uint8_t slot);
-void jig_print_help();
-void jig_run_key(char key);
-void jig_poll();
-void jig_dump_captures();
-void jig_print_campaign();
-
-/* Restore a campaign from the block printed above: the shell reads whole
- * lines and hands them to jig_import_line() until END */
-void jig_import_begin();
-bool jig_import_active();
-void jig_import_line(const char *line);
-
-/* Read-only gain check: measure one slot's empty level and reference piece,
- * print the ratio against the reference slot, never record */
-void jig_gain_check(uint8_t slot);
-bool jig_gain_check_active();
-void jig_gain_check_poll();
-void jig_gain_check_cancel();
-
-/* Read-only play check: measure the empty slot and a four-second walk with
- * the reference piece, print the position fraction, never record */
-void jig_play_check(uint8_t slot);
-bool jig_play_check_active();
-void jig_play_check_poll();
-void jig_play_check_cancel();
-
-/* Empirical per-slot tuning: walk the real pieces at the centre and the four
- * corners and generate the row from the measured ranges, in RAM */
+/* Walk the real pieces at the centre and the four corners, then generate
+ * the row from the measured ranges, in RAM. No keypress during a piece: the
+ * reading says when it settled and the blink says when to move */
 void tune_begin(uint8_t slot);
 bool tune_is_active();
 void tune_poll();
