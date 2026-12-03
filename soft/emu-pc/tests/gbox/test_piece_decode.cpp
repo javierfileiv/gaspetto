@@ -16,15 +16,15 @@ const uint16_t *row()
 
 bool calibrated()
 {
-    return row()[GASPETTO_ADC_SLOT_COL_FORWARD] != 0U;
+    return piece_slot_calibrated(kSlot);
 }
 
 /* A raw value inside a band: halfway between its lower edge and the next
  * boundary, with the sentinel clamped to the int16 range */
 uint16_t raw_in_band(uint8_t band)
 {
-    uint32_t low = row()[BAND_START_COLUMNS[band]];
-    uint32_t high = row()[BAND_START_COLUMNS[band + 1]];
+    uint32_t low = piece_band_low(kSlot, band);
+    uint32_t high = piece_band_high(kSlot, band);
     if (high > 32767U) {
         high = 32767U;
     }
@@ -50,7 +50,7 @@ TEST(PieceDecodeTest, AThresholdBelongsToTheUpperBand)
         GTEST_SKIP() << "slot 1 is uncalibrated in this build";
     }
 
-    const uint16_t boundary = row()[BAND_START_COLUMNS[1]];
+    const uint16_t boundary = row()[GASPETTO_ADC_SLOT_COL_TURN_RIGHT];
     EXPECT_EQ(piece_decode(kSlot, static_cast<int16_t>(boundary - 1)), BAND_TO_PIECE[0]);
     EXPECT_EQ(piece_decode(kSlot, static_cast<int16_t>(boundary)), BAND_TO_PIECE[1]);
 }
@@ -62,8 +62,7 @@ TEST(PieceDecodeTest, ReadingsOutsideTheRowAreInvalid)
     EXPECT_EQ(piece_decode(GASPETTO_ADC_SLOTS, 12000), BoxPieceId::INVALID);
 
     if (calibrated()) {
-        EXPECT_EQ(piece_decode(kSlot,
-                               static_cast<int16_t>(row()[GASPETTO_ADC_SLOT_COL_FORWARD] - 1)),
+        EXPECT_EQ(piece_decode(kSlot, static_cast<int16_t>(GASPETTO_ADC_SLOT_FLOOR - 1)),
                   BoxPieceId::INVALID);
     }
 }

@@ -35,11 +35,6 @@ constexpr uint16_t TUNE_STABLE_SPAN = 40;
 
 constexpr uint16_t TUNE_ROUND_STEP = 5;
 
-/* No real reading sits below this: clamping the first column here keeps a
- * strong FORWARD piece from being decoded as INVALID when the computed band
- * start lands above it, while a dead sensor still reads under it */
-constexpr uint16_t TUNE_FORWARD_FLOOR = 6900;
-
 static int16_t window[TUNE_STABLE_COUNT] = {};
 static uint8_t window_count              = 0;
 static uint8_t window_next               = 0;
@@ -777,12 +772,10 @@ static void tune_finish()
     }
 
     const uint16_t row[GASPETTO_ADC_COLS] = {
-        TUNE_FORWARD_FLOOR,
         tune_round5((maxF + minTR) / 2),
         tune_round5((maxTR + static_cast<int32_t>(tune_empty_min)) / 2),
         tune_round5((static_cast<int32_t>(tune_empty_max) + minLC) / 2),
         tune_round5((maxLC + minTL) / 2),
-        0xFFFFU,
     };
 
     for (uint8_t column = 0; column < GASPETTO_ADC_COLS; ++column)

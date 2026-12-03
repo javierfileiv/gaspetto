@@ -95,6 +95,8 @@ def parse_report(text: str) -> dict:
             row_slot = match.group(1)
             values = [int(value) for value in match.group(2).split(",") if value.strip()]
             if len(values) == 6:
+                values = values[1:5]
+            if len(values) == 4:
                 if row_slot is None:
                     row = values
                 else:
@@ -140,6 +142,8 @@ def parse_header_rows(path: Path) -> dict:
         slot = int(match.group(1))
         values = [int(value) for value in match.group(2).split(",") if value.strip()]
         if len(values) == 6:
+            values = values[1:5]
+        if len(values) == 4:
             rows[slot] = values
     return rows
 
@@ -164,12 +168,10 @@ def measured_bounds(data: dict) -> dict | None:
 
 def computed_row(bounds: dict) -> list[int]:
     return [
-        6900,
         round5((bounds["forward"][1] + bounds["yellow"][0]) // 2),
         round5((bounds["yellow"][1] + bounds["empty"][0]) // 2),
         round5((bounds["empty"][1] + bounds["red"][0]) // 2),
         round5((bounds["red"][1] + bounds["blue"][0]) // 2),
-        65535,
     ]
 
 
@@ -184,10 +186,10 @@ def gaps(bounds: dict) -> list[tuple[str, int]]:
 
 def row_margins(row: list[int], bounds: dict) -> list[dict]:
     pairs = [
-        ("b1 FORWARD/TURN_RIGHT", row[1], bounds["forward"][1], bounds["yellow"][0]),
-        ("b2 TURN_RIGHT/EMPTY", row[2], bounds["yellow"][1], bounds["empty"][0]),
-        ("b3 EMPTY/LOOP_CALL", row[3], bounds["empty"][1], bounds["red"][0]),
-        ("b4 LOOP_CALL/TURN_LEFT", row[4], bounds["red"][1], bounds["blue"][0]),
+        ("b1 FORWARD/TURN_RIGHT", row[0], bounds["forward"][1], bounds["yellow"][0]),
+        ("b2 TURN_RIGHT/EMPTY", row[1], bounds["yellow"][1], bounds["empty"][0]),
+        ("b3 EMPTY/LOOP_CALL", row[2], bounds["empty"][1], bounds["red"][0]),
+        ("b4 LOOP_CALL/TURN_LEFT", row[3], bounds["red"][1], bounds["blue"][0]),
     ]
     return [
         {
