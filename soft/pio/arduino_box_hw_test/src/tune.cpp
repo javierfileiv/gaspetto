@@ -193,6 +193,161 @@ static int16_t tune_max                                          = 0;
 static int32_t tune_sum                                          = 0;
 static uint16_t tune_samples                                     = 0;
 
+/* ========================================== */
+/* Flash record */
+/* ========================================== */
+/* The walk in progress is kept in sector 6, away from the validation record
+ * in sector 7: erasing this sector never touches it, even if the power drops
+ * mid-write. The upload guard in platformio.ini keeps the application below
+ * 0x08040000 so the sector can never hold code */
+constexpr uint32_t TUNE_STORE_ADDRESS      = 0x08040000UL;
+constexpr uint32_t TUNE_STORE_SECTOR       = FLASH_SECTOR_6;
+constexpr uint8_t TUNE_STORE_MAGIC_A       = 0x54; /* 'T' */
+constexpr uint8_t TUNE_STORE_MAGIC_B       = 0x55; /* 'U' */
+constexpr uint8_t TUNE_STORE_VERSION       = 1;
+constexpr uint16_t TUNE_STORE_HEADER       = 20;
+constexpr uint16_t TUNE_STORE_PIECE_SIZE   = 17;
+constexpr uint16_t TUNE_STORE_CHECKSUM_POS = TUNE_STORE_HEADER + TUNE_COUNT * TUNE_STORE_PIECE_SIZE;
+constexpr uint16_t TUNE_STORE_SIZE         = TUNE_STORE_CHECKSUM_POS + 2;
+constexpr uint16_t TUNE_STORE_WORDS        = (TUNE_STORE_SIZE + 3) / 4;
+
+static_assert(TUNE_STORE_SIZE <= STORE_BUFFER_SIZE,
+              "the tune record must fit the shared store buffer");
+
+static bool tune_store_loaded    = false;
+static bool tune_store_resumable = false;
+
+/* The sector holding the record is erased before every write: one second of
+ * stall, which is why the walk saves at piece boundaries and not on every
+ * reading */
+static void tune_store_erase()
+{
+    if (store_flash_erase(TUNE_STORE_SECTOR))
+    {
+        Serial.println("   [flash cleared]");
+    }
+    else
+    {
+        Serial.println("   [flash] tune erase failed");
+    }
+}
+
+static void tune_store_save()
+{
+    if (tune_phase == TunePhase::Done)
+    {
+        tune_store_erase();
+        tune_store_resumable = false;
+        return;
+    }
+
+    store_reset();
+    store_put_u8(0, TUNE_STORE_MAGIC_A);
+    store_put_u8(1, TUNE_STORE_MAGIC_B);
+    store_put_u8(2, TUNE_STORE_VERSION);
+    store_put_u8(3, 1);
+    store_put_u8(4, tune_slot);
+    store_put_u8(5, tune_index);
+    store_put_u8(6, tune_position);
+    store_put_u8(7, static_cast<uint8_t>(tune_phase));
+    store_put_u8(8, tune_partial ? 1 : 0);
+    store_put_u8(9, tune_redo_start);
+    store_put_u8(10, tune_redo_end);
+    store_put_u16(12, tune_empty_min);
+    store_put_u16(14, tune_empty_max);
+    store_put_u16(16, tune_empty_mean);
+    store_put_u16(18, tune_empty_samples);
+
+    for (uint8_t index = 0; index < TUNE_COUNT; ++index)
+    {
+        const uint16_t base =
+            static_cast<uint16_t>(TUNE_STORE_HEADER + index * TUNE_STORE_PIECE_SIZE);
+        store_put_u8(base, tune_valid[index] ? 1 : 0);
+        store_put_u16(base + 1, static_cast<uint16_t>(tune_piece_min[index]));
+        store_put_u16(base + 3, static_cast<uint16_t>(tune_piece_max[index]));
+        store_put_u16(base + 5, static_cast<uint16_t>(tune_piece_mean[index]));
+        for (uint8_t position = 0; position < TUNE_POSITIONS; ++position)
+        {
+            store_put_u16(static_cast<uint16_t>(base + 7 + position * 2),
+                          static_cast<uint16_t>(tune_piece_values[index][position]));
+        }
+    }
+
+    store_put_u16(TUNE_STORE_CHECKSUM_POS, store_checksum(TUNE_STORE_CHECKSUM_POS));
+
+    const bool written = store_flash_save(TUNE_STORE_ADDRESS, TUNE_STORE_SECTOR, TUNE_STORE_SIZE);
+
+    tune_store_resumable = written;
+    Serial.println(written ? "   [flash saved]" : "   [flash] tune save failed");
+}
+
+static void tune_store_load()
+{
+    if (tune_store_loaded)
+    {
+        return;
+    }
+    tune_store_loaded = true;
+
+    store_flash_load(TUNE_STORE_ADDRESS, TUNE_STORE_SIZE);
+
+    if ((store_get_u8(0) != TUNE_STORE_MAGIC_A) || (store_get_u8(1) != TUNE_STORE_MAGIC_B) ||
+        (store_get_u8(2) != TUNE_STORE_VERSION) || (store_get_u8(3) == 0))
+    {
+        return;
+    }
+    if (store_checksum(TUNE_STORE_CHECKSUM_POS) != store_get_u16(TUNE_STORE_CHECKSUM_POS))
+    {
+        Serial.println("   tune flash checksum bad, ignored");
+        return;
+    }
+
+    const uint8_t slot      = store_get_u8(4);
+    const uint8_t index     = store_get_u8(5);
+    const uint8_t position  = store_get_u8(6);
+    const uint8_t phase     = store_get_u8(7);
+    const bool partial      = store_get_u8(8) != 0;
+    const uint8_t redoStart = store_get_u8(9);
+    const uint8_t redoEnd   = store_get_u8(10);
+    if ((slot >= GASPETTO_ADC_SLOTS) || (index >= TUNE_COUNT) || (position >= TUNE_POSITIONS) ||
+        ((phase != static_cast<uint8_t>(TunePhase::Empty)) &&
+         (phase != static_cast<uint8_t>(TunePhase::Piece))) ||
+        (partial && ((redoStart >= redoEnd) || (redoEnd > TUNE_COUNT))))
+    {
+        Serial.println("   tune flash record invalid, ignored");
+        return;
+    }
+
+    tune_slot          = slot;
+    tune_index         = index;
+    tune_position      = position;
+    tune_phase         = static_cast<TunePhase>(phase);
+    tune_partial       = partial;
+    tune_redo_start    = redoStart;
+    tune_redo_end      = redoEnd;
+    tune_empty_min     = store_get_u16(12);
+    tune_empty_max     = store_get_u16(14);
+    tune_empty_mean    = store_get_u16(16);
+    tune_empty_samples = store_get_u16(18);
+
+    for (uint8_t pieceIndex = 0; pieceIndex < TUNE_COUNT; ++pieceIndex)
+    {
+        const uint16_t base =
+            static_cast<uint16_t>(TUNE_STORE_HEADER + pieceIndex * TUNE_STORE_PIECE_SIZE);
+        tune_valid[pieceIndex]      = store_get_u8(base) != 0;
+        tune_piece_min[pieceIndex]  = static_cast<int16_t>(store_get_u16(base + 1));
+        tune_piece_max[pieceIndex]  = static_cast<int16_t>(store_get_u16(base + 3));
+        tune_piece_mean[pieceIndex] = static_cast<int16_t>(store_get_u16(base + 5));
+        for (uint8_t piecePosition = 0; piecePosition < TUNE_POSITIONS; ++piecePosition)
+        {
+            tune_piece_values[pieceIndex][piecePosition] = static_cast<int16_t>(
+                store_get_u16(static_cast<uint16_t>(base + 7 + piecePosition * 2)));
+        }
+    }
+
+    tune_store_resumable = true;
+}
+
 static uint8_t tune_type(uint8_t index)
 {
     return TUNE_TYPES[index / TUNE_PIECES];
@@ -768,6 +923,7 @@ static void tune_finish()
         tune_print_pieces();
         tune_print_redo_help();
         tune_phase = TunePhase::Done;
+        tune_store_save();
         return;
     }
 
@@ -800,6 +956,7 @@ static void tune_finish()
     tune_print_pieces();
     tune_print_redo_help();
     tune_phase = TunePhase::Done;
+    tune_store_save();
 }
 
 void tune_begin(uint8_t slot)
@@ -831,11 +988,60 @@ void tune_begin(uint8_t slot)
     Serial.println(" ---");
     Serial.println("   pieces 1-5 in order, orientation mark the same");
     tune_led_set(TuneLed::Waiting);
+    tune_store_save();
 }
 
 bool tune_is_active()
 {
     return tune_active;
+}
+
+bool tune_session_paused()
+{
+    tune_store_load();
+    return tune_store_resumable && !tune_active;
+}
+
+void tune_print_resume_point()
+{
+    Serial.print("slot ");
+    Serial.print(static_cast<int>(tune_slot) + 1);
+    if (tune_phase == TunePhase::Empty)
+    {
+        Serial.print(", empty measurement");
+        return;
+    }
+
+    const uint8_t type = tune_type(tune_index);
+    Serial.print(", ");
+    Serial.print(TUNE_TYPE_HINTS[type]);
+    Serial.print(' ');
+    Serial.print(static_cast<int>(tune_piece(tune_index)) + 1);
+    Serial.print("/5, position ");
+    Serial.print(static_cast<int>(tune_position));
+    Serial.print("/4");
+}
+
+void tune_resume()
+{
+    if (!tune_store_resumable)
+    {
+        return;
+    }
+
+    tune_active     = true;
+    tune_prompted   = false;
+    tune_wait_clear = false;
+    tune_plateau_reset();
+    tune_window_reset();
+    tune_led_set(TuneLed::Waiting);
+
+    Serial.print("\n--- TUNE resumed, slot ");
+    Serial.print(static_cast<int>(tune_slot) + 1);
+    Serial.println(" ---");
+    Serial.print("   from ");
+    tune_print_resume_point();
+    Serial.println();
 }
 
 void tune_key(char key)
@@ -852,6 +1058,10 @@ void tune_key(char key)
         tune_window_reset();
         tune_led_set(TuneLed::Off);
         Serial.println("   tune stopped");
+        if (tune_phase != TunePhase::Done)
+        {
+            tune_store_save();
+        }
         tune_print_array();
         return;
     }
@@ -890,6 +1100,7 @@ void tune_key(char key)
         Serial.print("   redo ");
         Serial.print(TUNE_TYPE_HINTS[type]);
         Serial.println(" 1/5 to 5/5, the other types are kept");
+        tune_store_save();
         return;
     }
 
@@ -973,6 +1184,7 @@ void tune_key(char key)
         tune_window_reset();
         tune_led_set(tune_wait_clear ? TuneLed::Left : TuneLed::Waiting);
         Serial.println("   back to the previous measurement");
+        tune_store_save();
         return;
     }
 
@@ -1085,6 +1297,7 @@ void tune_poll()
         Serial.print("  (");
         Serial.print(static_cast<int>(tune_empty_samples));
         Serial.println(" samples)");
+        tune_store_save();
         return;
     }
 
@@ -1203,4 +1416,5 @@ void tune_poll()
     tune_wait_clear = true;
     tune_prompted   = false;
     tune_position   = 0;
+    tune_store_save();
 }

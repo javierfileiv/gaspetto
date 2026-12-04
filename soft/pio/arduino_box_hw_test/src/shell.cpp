@@ -457,12 +457,24 @@ void shell_handle_usb_commands()
             }
             break;
         }
-        /* Empirical fine tuning: walk the real pieces and generate the row */
+        /* Empirical fine tuning: walk the real pieces and generate the row.
+         * A walk interrupted by a reset is offered back from the flash copy */
         case 'T': {
             if (test_mode != TestMode::Calibration)
             {
                 Serial.println("   the tune mode works in calibration mode ('c')");
                 break;
+            }
+            if (tune_session_paused())
+            {
+                Serial.print("   paused at ");
+                tune_print_resume_point();
+                Serial.println();
+                if (shell_ask_yes_no("resume this tune"))
+                {
+                    tune_resume();
+                    break;
+                }
             }
             const uint8_t slot = shell_ask_slot("tune");
             if (slot != 0)
@@ -524,6 +536,8 @@ void shell_handle_usb_commands()
                     validate_resume();
                     break;
                 }
+                Serial.println(
+                    "   starting at another slot keeps the finished ones; F forgets them");
             }
             const uint8_t slot = shell_ask_slot("validate");
             if (slot != 0)

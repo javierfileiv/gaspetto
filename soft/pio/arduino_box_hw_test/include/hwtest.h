@@ -95,8 +95,31 @@ const char *scan_label_name(int index);
  * reading says when it settled and the blink says when to move */
 void tune_begin(uint8_t slot);
 bool tune_is_active();
+bool tune_session_paused();
+void tune_print_resume_point();
+void tune_resume();
 void tune_poll();
 void tune_key(char key);
+
+/* ========================================== */
+/* store.cpp - shared record buffer and flash backends */
+/* ========================================== */
+/* Both the validation campaign and the tune in progress encode a byte record.
+ * The buffer holds one record at a time; the validation record is written in
+ * sector 7 and the tune record in sector 6, so the two erases never overlap */
+constexpr uint16_t STORE_BUFFER_SIZE = 512;
+
+void store_reset();
+uint8_t store_get_u8(uint16_t position);
+uint16_t store_get_u16(uint16_t position);
+void store_put_u8(uint16_t position, uint8_t value);
+void store_put_u16(uint16_t position, uint16_t value);
+uint16_t store_checksum(uint16_t end);
+
+/* Raw flash sector, one per record so the two never share an erase */
+void store_flash_load(uint32_t address, uint16_t size);
+bool store_flash_save(uint32_t address, uint32_t sector, uint16_t size);
+bool store_flash_erase(uint32_t sector);
 
 /* ========================================== */
 /* validate.cpp - validate every piece against the compiled rows */

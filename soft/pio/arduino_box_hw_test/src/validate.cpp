@@ -7,8 +7,6 @@
 #include "led_strip.h"
 #include "piece_decode.h"
 
-#include <EEPROM.h>
-
 /* The walk goes by colour because the operator handles the pieces by colour;
  * the expected value is the family the compiled bands should return */
 constexpr uint8_t VALIDATE_TYPE_COUNT = 4;
@@ -103,6 +101,10 @@ static bool validate_led_powered    = false;
 static uint8_t validate_slot        = 0;
 static uint8_t validate_index       = 0;
 static uint8_t validate_next        = 0;
+/* Where the walk resumes after a jump detour; persisted so a reset in the
+ * middle of the detour still comes back to the same place */
+static bool validate_return_valid   = false;
+static uint8_t validate_return_slot = 0;
 
 /* Current slot, in RAM: a pause keeps it exactly where it stopped */
 static ValidateResult validate_piece_result[VALIDATE_COUNT]  = {};
@@ -162,82 +164,49 @@ static void validate_advance();
 /* ========================================== */
 /* Flash record */
 /* ========================================== */
-/* The STM32 core emulates an 8 KB EEPROM in the last flash sector, the same
- * place the jig journal used before that mode was removed: one flush erases
- * the 128 KB sector and writes the buffer back, about a second. The record
- * therefore follows the walk every few pieces instead of every reading, so a
- * reset costs at most the last few verdicts. The upload size guard in
- * platformio.ini keeps the application below that sector */
-constexpr uint8_t VALIDATE_STORE_MAGIC_A     = 0x56; /* 'V' */
-constexpr uint8_t VALIDATE_STORE_MAGIC_B     = 0x52; /* 'R' */
-constexpr uint8_t VALIDATE_STORE_VERSION     = 1;
-constexpr uint16_t VALIDATE_STORE_ROW_POS    = 10;
-constexpr uint16_t VALIDATE_STORE_HEADER     = VALIDATE_STORE_ROW_POS + GASPETTO_ADC_COLS * 2;
-constexpr uint16_t VALIDATE_STORE_PIECE_SIZE = 14;
-constexpr uint16_t VALIDATE_STORE_SLOT_SIZE  = 4;
-constexpr uint16_t VALIDATE_STORE_PIECES_POS = VALIDATE_STORE_HEADER;
+/* The validation record lives at the start of its sector; the tune record
+ * owns another sector, so neither erase can touch the other. Writing a record
+ * erases the whole 128 KB sector and takes about a second, so the walk saves
+ * every few pieces instead of every reading: a reset costs at most the last
+ * few verdicts. The upload guard in platformio.ini keeps the application
+ * below both sectors */
+constexpr uint8_t VALIDATE_STORE_MAGIC_A       = 0x56; /* 'V' */
+constexpr uint8_t VALIDATE_STORE_MAGIC_B       = 0x52; /* 'R' */
+constexpr uint8_t VALIDATE_STORE_VERSION       = 2;
+constexpr uint8_t VALIDATE_STORE_VERSION_FIRST = 1;
+constexpr uint16_t VALIDATE_STORE_ROW_POS      = 10;
+constexpr uint16_t VALIDATE_STORE_HEADER       = VALIDATE_STORE_ROW_POS + GASPETTO_ADC_COLS * 2;
+constexpr uint16_t VALIDATE_STORE_PIECE_SIZE   = 14;
+constexpr uint16_t VALIDATE_STORE_SLOT_SIZE    = 4;
+constexpr uint16_t VALIDATE_STORE_PIECES_POS   = VALIDATE_STORE_HEADER;
 constexpr uint16_t VALIDATE_STORE_SLOTS_POS =
     VALIDATE_STORE_PIECES_POS + VALIDATE_COUNT * VALIDATE_STORE_PIECE_SIZE;
-constexpr uint16_t VALIDATE_STORE_CHECKSUM_POS =
+constexpr uint16_t VALIDATE_STORE_RETURN_POS =
     VALIDATE_STORE_SLOTS_POS + GASPETTO_ADC_SLOTS * VALIDATE_STORE_SLOT_SIZE;
-constexpr uint16_t VALIDATE_STORE_TOTAL = VALIDATE_STORE_CHECKSUM_POS + 2;
+constexpr uint16_t VALIDATE_STORE_CHECKSUM_POS = VALIDATE_STORE_RETURN_POS + 2;
+constexpr uint16_t VALIDATE_STORE_TOTAL        = VALIDATE_STORE_CHECKSUM_POS + 2;
+
+/* Version 1 had its checksum where the return point now sits: the slot and
+ * piece blocks did not move, so a record written before the jump existed is
+ * still readable and simply comes back without a return point */
+constexpr uint16_t VALIDATE_STORE_CHECKSUM_POS_FIRST = VALIDATE_STORE_RETURN_POS;
+
+/* The record sits at 0x0807E000 in sector 7, the address the previous store
+ * used, so an existing record stays readable. The tune owns sector 6, so the
+ * two erases can never overlap */
+constexpr uint32_t VALIDATE_STORE_ADDRESS = 0x0807E000UL;
+constexpr uint32_t VALIDATE_STORE_SECTOR  = FLASH_SECTOR_7;
 
 /* A flush erases a whole sector, so the walk saves every four verdicts: a
  * reset then costs at most three pieces, and the sector sees about a hundred
  * erases per twenty-slot session instead of four hundred */
 constexpr uint8_t VALIDATE_SAVE_EVERY = 4;
 
-static_assert(VALIDATE_STORE_TOTAL <= E2END + 1,
-              "the validation record must fit the emulated EEPROM");
-
-static bool validate_store_ready  = false;
 static bool validate_store_loaded = false;
 static uint8_t validate_unsaved   = 0;
 
-static void validate_store_ensure()
-{
-    if (validate_store_ready)
-    {
-        return;
-    }
-    eeprom_buffer_fill();
-    validate_store_ready = true;
-}
-
-static void validate_store_put_u8(uint16_t position, uint8_t value)
-{
-    eeprom_buffered_write_byte(position, value);
-}
-
-static void validate_store_put_u16(uint16_t position, uint16_t value)
-{
-    validate_store_put_u8(position, static_cast<uint8_t>(value & 0xFFU));
-    validate_store_put_u8(static_cast<uint16_t>(position + 1), static_cast<uint8_t>(value >> 8));
-}
-
-static uint8_t validate_store_get_u8(uint16_t position)
-{
-    return eeprom_buffered_read_byte(position);
-}
-
-static uint16_t validate_store_get_u16(uint16_t position)
-{
-    return static_cast<uint16_t>(
-        validate_store_get_u8(position) |
-        (static_cast<uint16_t>(validate_store_get_u8(static_cast<uint16_t>(position + 1))) << 8));
-}
-
-/* Sum of every byte before the checksum: a torn flush leaves a record that
- * still looks like the right magic, and the sum is what rejects it */
-static uint16_t validate_store_checksum()
-{
-    uint16_t sum = 0;
-    for (uint16_t position = 0; position < VALIDATE_STORE_CHECKSUM_POS; ++position)
-    {
-        sum = static_cast<uint16_t>(sum + validate_store_get_u8(position));
-    }
-    return sum;
-}
+static_assert(VALIDATE_STORE_TOTAL <= STORE_BUFFER_SIZE,
+              "the validation record must fit the shared store buffer");
 
 static bool validate_store_phase_valid(ValidatePhase phase)
 {
@@ -263,31 +232,31 @@ static void validate_store_restore()
     {
         const uint16_t base =
             static_cast<uint16_t>(VALIDATE_STORE_PIECES_POS + index * VALIDATE_STORE_PIECE_SIZE);
-        validate_piece_result[index]    = static_cast<ValidateResult>(validate_store_get_u8(base));
-        validate_piece_min[index]       = static_cast<int16_t>(validate_store_get_u16(base + 1));
-        validate_piece_max[index]       = static_cast<int16_t>(validate_store_get_u16(base + 3));
-        validate_piece_samples[index]   = validate_store_get_u16(base + 5);
-        validate_piece_bad[index]       = validate_store_get_u16(base + 7);
-        validate_piece_read_fail[index] = validate_store_get_u16(base + 9);
-        validate_piece_first_bad[index] = static_cast<int16_t>(validate_store_get_u16(base + 11));
-        validate_piece_first_bad_type[index] = validate_store_get_u8(base + 13);
+        validate_piece_result[index]         = static_cast<ValidateResult>(store_get_u8(base));
+        validate_piece_min[index]            = static_cast<int16_t>(store_get_u16(base + 1));
+        validate_piece_max[index]            = static_cast<int16_t>(store_get_u16(base + 3));
+        validate_piece_samples[index]        = store_get_u16(base + 5);
+        validate_piece_bad[index]            = store_get_u16(base + 7);
+        validate_piece_read_fail[index]      = store_get_u16(base + 9);
+        validate_piece_first_bad[index]      = static_cast<int16_t>(store_get_u16(base + 11));
+        validate_piece_first_bad_type[index] = store_get_u8(base + 13);
     }
 
     for (uint8_t slot = 0; slot < GASPETTO_ADC_SLOTS; ++slot)
     {
         const uint16_t base =
             static_cast<uint16_t>(VALIDATE_STORE_SLOTS_POS + slot * VALIDATE_STORE_SLOT_SIZE);
-        validate_slot_ok[slot]   = validate_store_get_u8(base);
-        validate_slot_fail[slot] = validate_store_get_u8(base + 1);
-        validate_slot_skip[slot] = validate_store_get_u8(base + 2);
-        validate_slot_done[slot] = validate_store_get_u8(base + 3) != 0;
+        validate_slot_ok[slot]   = store_get_u8(base);
+        validate_slot_fail[slot] = store_get_u8(base + 1);
+        validate_slot_skip[slot] = store_get_u8(base + 2);
+        validate_slot_done[slot] = store_get_u8(base + 3) != 0;
     }
 
-    validate_slot       = validate_store_get_u8(4);
-    validate_index      = validate_store_get_u8(5);
-    validate_next       = validate_store_get_u8(6);
-    validate_phase      = static_cast<ValidatePhase>(validate_store_get_u8(7));
-    validate_empty_mean = validate_store_get_u16(8);
+    validate_slot       = store_get_u8(4);
+    validate_index      = store_get_u8(5);
+    validate_next       = store_get_u8(6);
+    validate_phase      = static_cast<ValidatePhase>(store_get_u8(7));
+    validate_empty_mean = store_get_u16(8);
     validate_session    = true;
     validate_unsaved    = 0;
 }
@@ -302,28 +271,54 @@ static void validate_store_load()
         return;
     }
     validate_store_loaded = true;
-    validate_store_ensure();
+    store_flash_load(VALIDATE_STORE_ADDRESS, VALIDATE_STORE_TOTAL);
 
     if (validate_session || validate_active)
     {
         return;
     }
-    if ((validate_store_get_u8(0) != VALIDATE_STORE_MAGIC_A) ||
-        (validate_store_get_u8(1) != VALIDATE_STORE_MAGIC_B) ||
-        (validate_store_get_u8(2) != VALIDATE_STORE_VERSION) || (validate_store_get_u8(3) == 0))
+    const uint8_t version = store_get_u8(2);
+    if ((store_get_u8(0) != VALIDATE_STORE_MAGIC_A) ||
+        (store_get_u8(1) != VALIDATE_STORE_MAGIC_B) ||
+        ((version != VALIDATE_STORE_VERSION_FIRST) && (version != VALIDATE_STORE_VERSION)) ||
+        (store_get_u8(3) == 0))
     {
-        return;
-    }
-    if (validate_store_checksum() != validate_store_get_u16(VALIDATE_STORE_CHECKSUM_POS))
-    {
-        Serial.println("   flash record checksum bad, ignored");
         return;
     }
 
-    const uint8_t slot        = validate_store_get_u8(4);
-    const uint8_t index       = validate_store_get_u8(5);
-    const uint8_t next        = validate_store_get_u8(6);
-    const ValidatePhase phase = static_cast<ValidatePhase>(validate_store_get_u8(7));
+    bool returnValid   = false;
+    uint8_t returnSlot = 0;
+    if (version == VALIDATE_STORE_VERSION_FIRST)
+    {
+        /* Version 1 stored the checksum where the return point now sits */
+        if (store_checksum(VALIDATE_STORE_CHECKSUM_POS_FIRST) !=
+            store_get_u16(VALIDATE_STORE_CHECKSUM_POS_FIRST))
+        {
+            Serial.println("   flash record checksum bad, ignored");
+            return;
+        }
+    }
+    else
+    {
+        if (store_checksum(VALIDATE_STORE_CHECKSUM_POS) !=
+            store_get_u16(VALIDATE_STORE_CHECKSUM_POS))
+        {
+            Serial.println("   flash record checksum bad, ignored");
+            return;
+        }
+        returnValid = store_get_u8(VALIDATE_STORE_RETURN_POS) != 0;
+        returnSlot  = store_get_u8(static_cast<uint16_t>(VALIDATE_STORE_RETURN_POS + 1));
+        if (returnValid && (returnSlot >= GASPETTO_ADC_SLOTS))
+        {
+            Serial.println("   flash record invalid, ignored");
+            return;
+        }
+    }
+
+    const uint8_t slot        = store_get_u8(4);
+    const uint8_t index       = store_get_u8(5);
+    const uint8_t next        = store_get_u8(6);
+    const ValidatePhase phase = static_cast<ValidatePhase>(store_get_u8(7));
     if ((slot >= GASPETTO_ADC_SLOTS) || (index >= VALIDATE_COUNT) || (next < 1) ||
         (next > VALIDATE_COUNT) || !validate_store_phase_valid(phase))
     {
@@ -336,7 +331,7 @@ static void validate_store_load()
      * survives while the compiled row is the one it was written with */
     for (uint8_t column = 0; column < GASPETTO_ADC_COLS; ++column)
     {
-        if (validate_store_get_u16(static_cast<uint16_t>(VALIDATE_STORE_ROW_POS + column * 2)) !=
+        if (store_get_u16(static_cast<uint16_t>(VALIDATE_STORE_ROW_POS + column * 2)) !=
             GASPETTO_ADC_SLOT_THRESHOLDS[slot][column])
         {
             Serial.println("   flash record measured on another row, ignored");
@@ -345,58 +340,78 @@ static void validate_store_load()
     }
 
     validate_store_restore();
+    validate_return_valid = returnValid;
+    validate_return_slot  = returnSlot;
 }
 
 static void validate_store_save(bool sessionValid)
 {
-    validate_store_ensure();
+    if (!sessionValid)
+    {
+        /* Clearing is a sector erase, the same call the tune uses: no stale
+         * record is left behind, and a blank sector is ignored by the load */
+        if (store_flash_erase(VALIDATE_STORE_SECTOR))
+        {
+            Serial.println("   [flash cleared]");
+        }
+        else
+        {
+            Serial.println("   [flash] validate erase failed");
+        }
+        validate_unsaved = 0;
+        return;
+    }
 
-    validate_store_put_u8(0, VALIDATE_STORE_MAGIC_A);
-    validate_store_put_u8(1, VALIDATE_STORE_MAGIC_B);
-    validate_store_put_u8(2, VALIDATE_STORE_VERSION);
-    validate_store_put_u8(3, sessionValid ? 1 : 0);
-    validate_store_put_u8(4, validate_slot);
-    validate_store_put_u8(5, validate_index);
-    validate_store_put_u8(6, validate_next);
-    validate_store_put_u8(7, static_cast<uint8_t>(validate_phase));
-    validate_store_put_u16(8, validate_empty_mean);
+    store_reset();
+
+    store_put_u8(0, VALIDATE_STORE_MAGIC_A);
+    store_put_u8(1, VALIDATE_STORE_MAGIC_B);
+    store_put_u8(2, VALIDATE_STORE_VERSION);
+    store_put_u8(3, sessionValid ? 1 : 0);
+    store_put_u8(4, validate_slot);
+    store_put_u8(5, validate_index);
+    store_put_u8(6, validate_next);
+    store_put_u8(7, static_cast<uint8_t>(validate_phase));
+    store_put_u16(8, validate_empty_mean);
     for (uint8_t column = 0; column < GASPETTO_ADC_COLS; ++column)
     {
         const uint16_t threshold = validate_slot < GASPETTO_ADC_SLOTS ?
                                        GASPETTO_ADC_SLOT_THRESHOLDS[validate_slot][column] :
                                        0;
-        validate_store_put_u16(static_cast<uint16_t>(VALIDATE_STORE_ROW_POS + column * 2),
-                               threshold);
+        store_put_u16(static_cast<uint16_t>(VALIDATE_STORE_ROW_POS + column * 2), threshold);
     }
 
     for (uint8_t index = 0; index < VALIDATE_COUNT; ++index)
     {
         const uint16_t base =
             static_cast<uint16_t>(VALIDATE_STORE_PIECES_POS + index * VALIDATE_STORE_PIECE_SIZE);
-        validate_store_put_u8(base, static_cast<uint8_t>(validate_piece_result[index]));
-        validate_store_put_u16(base + 1, static_cast<uint16_t>(validate_piece_min[index]));
-        validate_store_put_u16(base + 3, static_cast<uint16_t>(validate_piece_max[index]));
-        validate_store_put_u16(base + 5, validate_piece_samples[index]);
-        validate_store_put_u16(base + 7, validate_piece_bad[index]);
-        validate_store_put_u16(base + 9, validate_piece_read_fail[index]);
-        validate_store_put_u16(base + 11, static_cast<uint16_t>(validate_piece_first_bad[index]));
-        validate_store_put_u8(base + 13, validate_piece_first_bad_type[index]);
+        store_put_u8(base, static_cast<uint8_t>(validate_piece_result[index]));
+        store_put_u16(base + 1, static_cast<uint16_t>(validate_piece_min[index]));
+        store_put_u16(base + 3, static_cast<uint16_t>(validate_piece_max[index]));
+        store_put_u16(base + 5, validate_piece_samples[index]);
+        store_put_u16(base + 7, validate_piece_bad[index]);
+        store_put_u16(base + 9, validate_piece_read_fail[index]);
+        store_put_u16(base + 11, static_cast<uint16_t>(validate_piece_first_bad[index]));
+        store_put_u8(base + 13, validate_piece_first_bad_type[index]);
     }
 
     for (uint8_t slot = 0; slot < GASPETTO_ADC_SLOTS; ++slot)
     {
         const uint16_t base =
             static_cast<uint16_t>(VALIDATE_STORE_SLOTS_POS + slot * VALIDATE_STORE_SLOT_SIZE);
-        validate_store_put_u8(base, validate_slot_ok[slot]);
-        validate_store_put_u8(base + 1, validate_slot_fail[slot]);
-        validate_store_put_u8(base + 2, validate_slot_skip[slot]);
-        validate_store_put_u8(base + 3, validate_slot_done[slot] ? 1 : 0);
+        store_put_u8(base, validate_slot_ok[slot]);
+        store_put_u8(base + 1, validate_slot_fail[slot]);
+        store_put_u8(base + 2, validate_slot_skip[slot]);
+        store_put_u8(base + 3, validate_slot_done[slot] ? 1 : 0);
     }
 
-    validate_store_put_u16(VALIDATE_STORE_CHECKSUM_POS, validate_store_checksum());
-    eeprom_buffer_flush();
+    store_put_u8(VALIDATE_STORE_RETURN_POS, validate_return_valid ? 1 : 0);
+    store_put_u8(static_cast<uint16_t>(VALIDATE_STORE_RETURN_POS + 1), validate_return_slot);
+    store_put_u16(VALIDATE_STORE_CHECKSUM_POS, store_checksum(VALIDATE_STORE_CHECKSUM_POS));
+    const bool written =
+        store_flash_save(VALIDATE_STORE_ADDRESS, VALIDATE_STORE_SECTOR, VALIDATE_STORE_TOTAL);
     validate_unsaved = 0;
-    Serial.println(sessionValid ? "   [flash saved]" : "   [flash cleared]");
+    Serial.println(written ? "   [flash saved]" : "   [flash] validate save failed");
 }
 
 static int32_t validate_gap(int32_t left, int32_t right)
@@ -650,6 +665,64 @@ static void validate_enter_wait()
     validate_print_piece_prompt();
 }
 
+/* Compact list of the slots that still have no result: 5-16, 18-20. The
+ * slot in progress is shown apart and left out here */
+static void validate_print_remaining()
+{
+    bool any         = false;
+    uint8_t runStart = 0xFF;
+    uint8_t runEnd   = 0;
+
+    Serial.print("   remaining: ");
+    for (uint8_t slot = 0; slot < GASPETTO_ADC_SLOTS; ++slot)
+    {
+        const bool missing = !validate_slot_done[slot] && (slot != validate_slot);
+        if (missing)
+        {
+            if (runStart == 0xFF)
+            {
+                runStart = slot;
+            }
+            runEnd = slot;
+            continue;
+        }
+        if (runStart != 0xFF)
+        {
+            if (any)
+            {
+                Serial.print(", ");
+            }
+            any = true;
+            Serial.print(static_cast<int>(runStart) + 1);
+            if (runEnd != runStart)
+            {
+                Serial.print('-');
+                Serial.print(static_cast<int>(runEnd) + 1);
+            }
+            runStart = 0xFF;
+        }
+    }
+    if (runStart != 0xFF)
+    {
+        if (any)
+        {
+            Serial.print(", ");
+        }
+        any = true;
+        Serial.print(static_cast<int>(runStart) + 1);
+        if (runEnd != runStart)
+        {
+            Serial.print('-');
+            Serial.print(static_cast<int>(runEnd) + 1);
+        }
+    }
+    if (!any)
+    {
+        Serial.print("none");
+    }
+    Serial.println();
+}
+
 /* What has been validated so far: the finished slots with their counts, the
  * grid of the slot in progress, the running total and the slots left. Printed
  * on demand, on pause, on resume and at the end */
@@ -723,18 +796,13 @@ static void validate_print_report()
         validate_print_slot_grid();
     }
 
-    if ((validate_slot >= GASPETTO_ADC_SLOTS) ||
-        (validate_slot_done[validate_slot] && ((validate_slot + 1) >= GASPETTO_ADC_SLOTS)))
+    validate_print_remaining();
+
+    if (validate_return_valid)
     {
-        Serial.println("   all slots done");
-    }
-    else if ((validate_slot + 1) < GASPETTO_ADC_SLOTS)
-    {
-        Serial.print("   remaining: slots ");
-        Serial.print(static_cast<int>(validate_slot) + 2);
-        Serial.print('-');
-        Serial.print(GASPETTO_ADC_SLOTS);
-        Serial.println();
+        Serial.print("   detour: back to slot ");
+        Serial.print(static_cast<int>(validate_return_slot) + 1);
+        Serial.println(" after this one");
     }
 }
 
@@ -770,6 +838,24 @@ static void validate_reset_empty()
     validate_plateau_reset();
 }
 
+/* Wipe the whole campaign: every slot loses its stored result. Used when a
+ * session ends or when the operator forgets everything; a new entry point
+ * keeps the campaign alive instead */
+static void validate_clear_campaign()
+{
+    for (uint8_t slot = 0; slot < GASPETTO_ADC_SLOTS; ++slot)
+    {
+        validate_slot_ok[slot]   = 0;
+        validate_slot_fail[slot] = 0;
+        validate_slot_skip[slot] = 0;
+        validate_slot_done[slot] = false;
+    }
+    validate_return_valid = false;
+    validate_return_slot  = 0;
+    validate_reset_scratch();
+    validate_reset_empty();
+}
+
 static void validate_start_slot()
 {
     /* A slot without a row would decode INVALID for every piece: skip it and
@@ -803,13 +889,40 @@ static void validate_start_slot()
 
 static void validate_next_slot()
 {
+    if (validate_return_valid)
+    {
+        const uint8_t returnSlot = validate_return_slot;
+        validate_return_valid    = false;
+        validate_return_slot     = 0;
+        validate_slot            = returnSlot;
+        Serial.print("   detour done: back to slot ");
+        Serial.println(static_cast<int>(returnSlot) + 1);
+        validate_start_slot();
+        if (validate_session)
+        {
+            validate_store_save(true);
+        }
+        return;
+    }
+
     if ((validate_slot + 1) >= GASPETTO_ADC_SLOTS)
     {
         validate_finish_session();
         return;
     }
-    ++validate_slot;
-    validate_start_slot();
+
+    /* The campaign may have holes after a detour: continue with the first
+     * slot that still has no result instead of re-validating a done one */
+    for (uint8_t next = static_cast<uint8_t>(validate_slot + 1); next < GASPETTO_ADC_SLOTS; ++next)
+    {
+        if (!validate_slot_done[next])
+        {
+            validate_slot = next;
+            validate_start_slot();
+            return;
+        }
+    }
+    validate_finish_session();
 }
 
 static void validate_finish_session()
@@ -819,6 +932,7 @@ static void validate_finish_session()
     validate_session = false;
     validate_phase   = ValidatePhase::Done;
     validate_led_set(ValidateLed::Off);
+    validate_clear_campaign();
     validate_store_save(false);
     Serial.println("   validation complete");
 }
@@ -1208,19 +1322,21 @@ static void validate_poll_empty()
 
 void validate_begin(uint8_t slot)
 {
-    for (uint8_t index = 0; index < GASPETTO_ADC_SLOTS; ++index)
-    {
-        validate_slot_ok[index]   = 0;
-        validate_slot_fail[index] = 0;
-        validate_slot_skip[index] = 0;
-        validate_slot_done[index] = false;
-    }
-
     validate_active  = true;
     validate_session = true;
     validate_slot    = slot;
     validate_index   = 0;
     validate_next    = 1;
+
+    /* V is an entry point into the campaign, not a reset: the other slots
+     * keep their results and only the chosen slot is measured again. F all
+     * is the way to start from scratch */
+    validate_slot_ok[slot]   = 0;
+    validate_slot_fail[slot] = 0;
+    validate_slot_skip[slot] = 0;
+    validate_slot_done[slot] = false;
+    validate_return_valid    = false;
+    validate_return_slot     = 0;
 
     Serial.println("\n--- BEGIN VALIDATION SESSION ---");
     Serial.println("   sweep each piece over the whole slot");
@@ -1332,11 +1448,28 @@ static bool validate_ask_forget_target(uint8_t &slot, bool &all)
     return true;
 }
 
-/* Continue the campaign at another slot: the target slot is (re)validated,
- * every other slot keeps its stored counters, so a jump never rewrites the
- * results already collected */
+/* Continue the campaign at another slot as a detour: the target slot is
+ * (re)validated, every other slot keeps its stored counters, and the walk
+ * comes back to where it was once the detour's slot is done */
 static void validate_jump_to(uint8_t slot)
 {
+    if (!validate_return_valid)
+    {
+        /* The place to come back to is the slot being walked if it was not
+         * finished, otherwise the next one. A jump to that same next slot is
+         * not a detour and must keep advancing normally */
+        uint8_t returnSlot = validate_slot;
+        if ((validate_phase == ValidatePhase::SlotDone) || validate_slot_done[validate_slot])
+        {
+            returnSlot = static_cast<uint8_t>(validate_slot + 1);
+        }
+        if ((returnSlot < GASPETTO_ADC_SLOTS) && (returnSlot != slot))
+        {
+            validate_return_slot  = returnSlot;
+            validate_return_valid = true;
+        }
+    }
+
     validate_slot_ok[slot]   = 0;
     validate_slot_fail[slot] = 0;
     validate_slot_skip[slot] = 0;
@@ -1346,6 +1479,12 @@ static void validate_jump_to(uint8_t slot)
     if (validate_session)
     {
         validate_store_save(true);
+    }
+    if (validate_return_valid)
+    {
+        Serial.print("   detour: back to slot ");
+        Serial.print(static_cast<int>(validate_return_slot) + 1);
+        Serial.println(" after this one");
     }
 }
 
@@ -1398,17 +1537,11 @@ void validate_forget_prompt()
             Serial.println("   kept");
             return;
         }
-        for (uint8_t index = 0; index < GASPETTO_ADC_SLOTS; ++index)
-        {
-            validate_slot_ok[index]   = 0;
-            validate_slot_fail[index] = 0;
-            validate_slot_skip[index] = 0;
-            validate_slot_done[index] = false;
-        }
         validate_active  = false;
         validate_session = false;
         validate_phase   = ValidatePhase::Done;
         validate_led_set(ValidateLed::Off);
+        validate_clear_campaign();
         validate_store_save(false);
         Serial.println("   all validation results forgotten");
         return;
