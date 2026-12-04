@@ -125,6 +125,14 @@ void loop()
          * for each reading and drops it again, so re-latching it would bring
          * back the warm board this change exists to avoid */
 
+        if (validate_is_active())
+        {
+            /* Validation sweeps the real pieces against the compiled table;
+             * the session keeps its place in RAM and q pauses it */
+            validate_poll();
+            return;
+        }
+
         if (tune_is_active())
         {
             /* Empirical tuning walks the real pieces and keeps the result in

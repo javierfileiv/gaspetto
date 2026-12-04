@@ -99,6 +99,23 @@ void tune_poll();
 void tune_key(char key);
 
 /* ========================================== */
+/* validate.cpp - validate every piece against the compiled rows */
+/* ========================================== */
+/* Walk the real pieces through a sweep window per piece and decode every
+ * reading with the compiled per-slot row. The session stays in RAM so q
+ * pauses it and V resumes at the same slot and piece */
+void validate_begin(uint8_t slot);
+bool validate_is_active();
+bool validate_session_paused();
+void validate_print_resume_point();
+void validate_print_stored_report();
+void validate_forget_prompt();
+void validate_jump_prompt();
+void validate_resume();
+void validate_poll();
+void validate_key(char key);
+
+/* ========================================== */
 /* scan.cpp - calibration scan and slot monitor */
 /* ========================================== */
 extern bool monitor_active;
@@ -180,6 +197,10 @@ void shell_enter_mode(TestMode mode);
 void shell_print_usb_help();
 /* Prompt of the context that will consume the next key */
 void shell_print_prompt();
+/* Slot prompt on the USB port: returns 1..slots, or 0 on cancel/timeout */
+uint8_t shell_ask_slot(const char *action);
+/* Yes/no prompt on the USB port: true on y/Y, false on n/N or timeout */
+bool shell_ask_yes_no(const char *question);
 
 /* ========================================== */
 /* ads.cpp - I2C bus layer, ADS1115 reads, recovery and probe history */

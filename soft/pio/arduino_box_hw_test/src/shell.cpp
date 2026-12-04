@@ -24,8 +24,9 @@ void shell_print_usb_help()
     {
         Serial.println("   calibration mode");
         Serial.println("   c scan | s scan | h health");
-        Serial.println("   m live monitor | f frozen | T tune");
-        Serial.println("   p send the board | e stream | r ping | l leds | t radio");
+        Serial.println("   m live monitor | f frozen | T tune | V validate");
+        Serial.println("   i summary | F forget | j jump | p send | e stream | r ping");
+        Serial.println("   l leds | t radio");
         Serial.println("   v version | b deep sleep | d/D DFU bootloader | R reset | ? help");
     }
 }
@@ -85,7 +86,7 @@ static void shell_print_version()
 /* Ask for a slot on its own line. One rule instead of a digit prefix: the
  * command key comes first and the number follows, so there is no syntax to
  * remember and no stale digits to clear */
-static uint8_t shell_ask_slot(const char *action)
+uint8_t shell_ask_slot(const char *action)
 {
     constexpr uint32_t ENTRY_TIMEOUT_MS = 10000;
 
@@ -148,6 +149,47 @@ static uint8_t shell_ask_slot(const char *action)
     }
 
     return static_cast<uint8_t>(value);
+}
+
+/* Yes/no answer for the session prompts: only a visible key decides, so a
+ * stray newline from the command that opened the prompt cannot resume a
+ * session by accident */
+bool shell_ask_yes_no(const char *question)
+{
+    constexpr uint32_t ENTRY_TIMEOUT_MS = 10000;
+
+    const uint32_t started = millis();
+    Serial.print("   ");
+    Serial.print(question);
+    Serial.print(" (y/n) ? ");
+
+    while (millis() - started < ENTRY_TIMEOUT_MS)
+    {
+        if (Serial.available() <= 0)
+        {
+            delay(1);
+            continue;
+        }
+
+        const int incoming = Serial.read();
+        if (incoming == 'y' || incoming == 'Y')
+        {
+            Serial.println("y");
+            return true;
+        }
+        if (incoming == 'n' || incoming == 'N')
+        {
+            Serial.println("n");
+            return false;
+        }
+        if (incoming == '\r' || incoming == '\n' || incoming == ' ')
+        {
+            continue;
+        }
+    }
+
+    Serial.println(" no answer");
+    return false;
 }
 
 /* Mode switch for the h/c keys: both rails down, the calibration stats
@@ -219,6 +261,18 @@ void shell_handle_usb_commands()
         const int incoming = Serial.read();
 
         shell_echo_typed_key(incoming);
+
+        /* The validation walk runs from the polling loop and owns the keys
+         * while it runs: q pauses the session, the other keys fix a piece */
+        if (validate_is_active())
+        {
+            if (incoming != '\n' && incoming != '\r')
+            {
+                Serial.println();
+                validate_key(static_cast<char>(incoming));
+            }
+            continue;
+        }
 
         /* The tune mode runs from the polling loop; any key stops it, so a
          * sensor that shifted the idle more than the guard allows cannot
@@ -414,6 +468,67 @@ void shell_handle_usb_commands()
             if (slot != 0)
             {
                 tune_begin(static_cast<uint8_t>(slot - 1));
+            }
+            break;
+        }
+        /* Read-only summary of the flash record: nothing is resumed and no
+         * piece is measured, so the stored state can be inspected without a
+         * decision. This is the key to use after a reset, before V */
+        case 'i': {
+            if (test_mode != TestMode::Calibration)
+            {
+                Serial.println("   the validation summary works in calibration mode ('c')");
+                break;
+            }
+            validate_print_stored_report();
+            break;
+        }
+        /* Forget stored validation: one slot or the whole campaign. The same
+         * prompt also works from inside a session, on the F key */
+        case 'F': {
+            if (test_mode != TestMode::Calibration)
+            {
+                Serial.println("   the validation summary works in calibration mode ('c')");
+                break;
+            }
+            validate_forget_prompt();
+            break;
+        }
+        /* Continue the campaign at another slot without dropping the slots
+         * already validated. From the shell it also restarts a paused one */
+        case 'j': {
+            if (test_mode != TestMode::Calibration)
+            {
+                Serial.println("   the validation jump works in calibration mode ('c')");
+                break;
+            }
+            validate_jump_prompt();
+            break;
+        }
+        /* Validation walk: check every piece family against the compiled
+         * rows, with a pause that keeps the session in RAM. V after a pause
+         * offers the exact spot back instead of asking the slot again */
+        case 'V': {
+            if (test_mode != TestMode::Calibration)
+            {
+                Serial.println("   the validate mode works in calibration mode ('c')");
+                break;
+            }
+            if (validate_session_paused())
+            {
+                Serial.print("   paused at ");
+                validate_print_resume_point();
+                Serial.println();
+                if (shell_ask_yes_no("resume this session"))
+                {
+                    validate_resume();
+                    break;
+                }
+            }
+            const uint8_t slot = shell_ask_slot("validate");
+            if (slot != 0)
+            {
+                validate_begin(static_cast<uint8_t>(slot - 1));
             }
             break;
         }
