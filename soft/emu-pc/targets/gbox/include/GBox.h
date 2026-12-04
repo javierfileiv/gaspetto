@@ -71,7 +71,9 @@ public:
 
     void restoreFromStop();
     void setSensorRailEnabled(bool enabled);
-    void runScanAnimation();
+    void startScanAnimation();
+    void updateScanAnimation();
+    void stopScanAnimation();
     void runSuccessAnimation();
     void runBuildErrorAnimation();
     void runEmptyBoardAnimation();
@@ -123,6 +125,9 @@ private:
     uint32_t programAnimMs_;
     uint32_t programStartedMs_;
     uint8_t programAnimStep_;
+    uint32_t scanAnimStartMs_ = 0;
+    uint32_t scanAnimLastStep_ = 0;
+    bool scanAnimActive_ = false;
     uint32_t lastVersionSeenMs_;
     uint32_t statusPaintedMs_;
     unsigned long lastDebounceTime_;

@@ -16,9 +16,12 @@ void ProcessingState::enter()
      * running, the yellow breath keeps the strip instead: the new program is
      * only added to the car's queue, and the car keeps working */
     if (!appending) {
-        box->runScanAnimation();
+        box->startScanAnimation();
     }
     box->scanSlots();
+    if (!appending) {
+        box->stopScanAnimation();
+    }
 
     const bool programReady = box->buildProgram(packet, isEmpty);
     box->setSensorRailEnabled(false);

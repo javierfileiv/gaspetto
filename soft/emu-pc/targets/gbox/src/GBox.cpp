@@ -105,12 +105,14 @@ constexpr uint32_t kProgramBlinkMs = 500;
  * seconds covers a short program; a longer one needs this raised or scaled
  * with the command count */
 constexpr uint32_t kProgramDoneTimeoutMs = 15000;
+/* One step of the scan's cyan dot: the dot bounces for the whole scan and the
+ * last frame is cleared when the scan returns */
+constexpr uint32_t kScanAnimationStepMs = 120;
 
 /* Expected LED behaviour, three APA106 pixels on the strip, bottom to top:
  * - boot health check: the bottom pixel lights solid green when every probe
  *   passes, solid red otherwise, holds ~1.5s then goes off
- * - board scan: a cyan dot climbs bottom -> middle -> top and back twice, then
- *   blackout
+ * - board scan: a cyan dot bounces for the whole scan, then blackout
  * - program accepted: a green flash on the middle pixel, the link's role
  * - build failed: the bottom pixel blinks red three times, then holds red
  * - empty board: the bottom pixel blinks amber twice, then holds amber
@@ -466,27 +468,46 @@ void GBox::delayMs(int ms) const
     delay(ms);
 }
 
-void GBox::runScanAnimation()
+void GBox::startScanAnimation()
 {
     setLedRailEnabled(true);
     delayMs(50);
 
-    /* Bouncing cyan from bottom to top and back, 2 round trips: the scan
-     * belongs to the box, and the motion reads along the column */
-    for (int trip = 0; trip < 2; ++trip) {
-        for (int i = 0; i < 3; ++i) {
-            led_strip_fill(0, 0, 0);
-            led_strip_set(static_cast<uint16_t>(i), 0, 80, 80);
-            led_strip_show();
-            delayMs(120);
-        }
-        for (int i = 1; i >= 0; --i) {
-            led_strip_fill(0, 0, 0);
-            led_strip_set(static_cast<uint16_t>(i), 0, 80, 80);
-            led_strip_show();
-            delayMs(120);
-        }
+    scanAnimStartMs_ = millis();
+    scanAnimLastStep_ = 0xFFFFFFFFU;
+    scanAnimActive_ = true;
+    updateScanAnimation();
+}
+
+void GBox::updateScanAnimation()
+{
+    if (!scanAnimActive_) {
+        return;
     }
+
+    const uint32_t step = (millis() - scanAnimStartMs_) / kScanAnimationStepMs;
+    if (step == scanAnimLastStep_) {
+        return;
+    }
+    scanAnimLastStep_ = step;
+
+    /* Bounce 0 -> 1 -> 2 -> 1, so the dot climbs and falls without a pause.
+     * The strip stays lit for the whole scan; stopScanAnimation clears it */
+    uint8_t position = static_cast<uint8_t>(step % 4U);
+    if (position == 3U) {
+        position = 1U;
+    }
+    led_strip_fill(0, 0, 0);
+    led_strip_set(position, 0, 80, 80);
+    led_strip_show();
+}
+
+void GBox::stopScanAnimation()
+{
+    if (!scanAnimActive_) {
+        return;
+    }
+    scanAnimActive_ = false;
     blackoutLeds();
 }
 
@@ -609,6 +630,7 @@ void GBox::scanSlots()
         ads.setGain(GAIN_ONE);
         for (uint8_t channel = 0; channel < kChannelsPerAds; ++channel) {
             const std::size_t slot = static_cast<std::size_t>(device.slotBase) + channel;
+            updateScanAnimation();
             bool readOk = false;
             uint16_t rawU16 = 0;
             uint8_t attemptUsed = 0;
@@ -623,7 +645,9 @@ void GBox::scanSlots()
 
                 for (uint8_t sample = 0; sample < kAdcSamplesPerChannel; ++sample) {
                     int16_t raw = 0;
-                    if (!readSingleEndedWithTimeout(ads, channel, raw)) {
+                    const bool sampleOk = readSingleEndedWithTimeout(ads, channel, raw);
+                    updateScanAnimation();
+                    if (!sampleOk) {
                         ++timeoutCount;
                         continue;
                     }
