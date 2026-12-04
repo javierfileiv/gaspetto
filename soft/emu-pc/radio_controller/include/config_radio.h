@@ -22,6 +22,9 @@ const uint32_t NRF24_CSN = PB1; /* Chip select RF24 pin*/
 #elif defined(GBOX)
 const uint32_t NRF24_CE = PA3; /* Chip enable RF24 pin*/
 const uint32_t NRF24_CSN = PA4; /* Chip select RF24 pin*/
+#ifdef ARDUINO
+#define NRF_IRQ_PIN PA2
+#endif
 #else
 #warning "No radio pins defined. Using default for utests"
 const uint32_t NRF24_CE = 0; /* Chip enable RF24 pin*/

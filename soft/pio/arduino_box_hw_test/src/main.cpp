@@ -125,13 +125,11 @@ void loop()
          * for each reading and drops it again, so re-latching it would bring
          * back the warm board this change exists to avoid */
 
-        if (jig_active)
+        if (tune_is_active())
         {
-            /* One reading per pass, and a reading raises and drops the rail
-             * itself, so a pass costs the settle time: the detector sees the
-             * operator within half a second, which is faster than a hand
-             * placing a piece */
-            jig_poll();
+            /* Empirical tuning walks the real pieces and keeps the result in
+             * RAM; nothing else runs while a slot is being measured */
+            tune_poll();
             return;
         }
 

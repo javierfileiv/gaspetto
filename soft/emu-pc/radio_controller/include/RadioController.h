@@ -21,6 +21,7 @@ class RF24;
 class RadioController : public Log {
 public:
     using OtaHandler = void (*)(const OtaPacket &packet);
+    using ProgramDoneHandler = void (*)(void);
 
     RadioController(RF24 &radio, EventQueue *gaspettoQueue, const uint8_t writing_addr[5],
                     const uint8_t reading_addr[5]);
@@ -36,6 +37,60 @@ public:
      */
     void setOtaHandler(OtaHandler handler);
 
+    /** setProgramDoneHandler(): Install the receiver of the car's end of
+     * program notice; null ignores it */
+    void setProgramDoneHandler(ProgramDoneHandler handler);
+
+    /** setLogPeerPrefix(): Name the device whose log lines arrive on the
+     * radio, so they can be told apart from this device's own lines */
+    void setLogPeerPrefix(const char *prefix);
+
+    /** lastVersionMs(): when the last Version answer arrived, 0 if none yet;
+     * a box uses its age as the witness that the other side is alive */
+    uint32_t lastVersionMs() const
+    {
+        return versionLastMs;
+    }
+
+    /** peerBusy(): the last Version answer said the other side still has a
+     * program to run, so a box can keep its animation honest without
+     * guessing how long the program will take */
+    bool peerBusy() const
+    {
+        return versionBusy;
+    }
+
+    /** requestVersionLog(): print the next Version answer even when it is the
+     * build the periodic ping already showed */
+    void requestVersionLog()
+    {
+        versionLogForced = true;
+    }
+
+    /** setQuiet(): Leave RX mode and refuse every send, so this device does
+     * not disturb another link on the bench; false listens again */
+    void setQuiet(bool quiet);
+
+    /** printLogFragment(): reassemble one fragment received while the OTA
+     * relay owns the radio; the pipe is not needed by the box */
+    void printLogFragment(uint8_t pipe, const uint8_t *payload)
+    {
+        (void)pipe;
+        handleLogFragment(payload);
+    }
+
+    /** irqEdgeCount(): falling edges seen on the module's IRQ line since
+     * init, 0 when the target has no IRQ pin wired */
+    uint32_t irqEdgeCount() const;
+
+    /** irqLastEdgeMs(): millis() of the last falling edge, 0 when none */
+    uint32_t irqLastEdgeMs() const;
+
+    bool isQuiet() const
+    {
+        return radioQuiet;
+    }
+
     /**
      * sendTelemetry(): Send telemetry packet via radio
      * @param telemetry: The telemetry data to send
@@ -50,6 +105,17 @@ private:
      */
     void decodeCommandPacket(const CommandPacket &packet);
 
+    /* Expand a program into the car's command queue: every loop marker is
+     * replaced by the loop zone it carries */
+    void decodeProgram(const ProgramPacket &packet);
+
+    /* Enqueue one raw command byte; false when the queue cannot take it */
+    bool enqueueCommand(uint8_t rawCommand);
+
+    /* Enqueue a run of raw command bytes, skipping the no-op ones; false as
+     * soon as the queue cannot take another one */
+    bool enqueueCommands(const uint8_t *commands, uint8_t count);
+
     /* Reassemble one received log fragment and print the line once the
      * final piece arrives */
     void handleLogFragment(const uint8_t *buffer);
@@ -63,7 +129,16 @@ private:
     EventQueue radioQueue;
     EventQueue *gaspettoQueue;
     OtaHandler otaHandler = nullptr;
+    ProgramDoneHandler programDoneHandler = nullptr;
+    const char *logPeerPrefix = nullptr;
     bool otaWarningShown = false;
+    bool radioQuiet = false;
     uint8_t logLine[64];
     uint8_t logLineLen;
+    uint32_t versionLastMs = 0;
+    uint16_t versionBuild = 0;
+    uint8_t versionWire = 0;
+    bool versionBusy = false;
+    char versionHash[28] = "";
+    bool versionLogForced = false;
 };

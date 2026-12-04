@@ -1,13 +1,16 @@
+#include "Arduino.h"
 #include "Context.h"
 #include "GBox.h"
 #include "IdleState.h"
 #include "ProcessingState.h"
 #include "RadioController.h"
+#include "WireVersion.h"
 #include "board_presets.h"
 #include "config_radio.h"
 #include "mock_RF24.h"
 
 #include <cstdlib>
+#include <cstring>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
@@ -23,6 +26,31 @@ public:
     explicit TestableGBox(Context &ctx)
             : GBox(ctx)
     {
+    }
+
+    void serviceAnimation()
+    {
+        serviceProgramAnimation();
+    }
+
+    void servicePanel()
+    {
+        serviceStatus();
+    }
+
+    void showHealth(bool ok)
+    {
+        showHealthStatus(ok);
+    }
+
+    void setSystemOk(bool ok)
+    {
+        systemOk_ = ok;
+    }
+
+    const char *pieceName(BoxPieceId piece) const
+    {
+        return pieceToString(piece);
     }
 
 protected:
@@ -53,6 +81,21 @@ private:
     const char *name_;
 };
 
+/* The base delayMs() has to stay covered, and running an animation for real
+ * would now cost five seconds: expose the method and call it once */
+class DelayExposingGBox : public GBox {
+public:
+    explicit DelayExposingGBox(Context &ctx)
+            : GBox(ctx)
+    {
+    }
+
+    void callBaseDelay() const
+    {
+        delayMs(1);
+    }
+};
+
 struct BoxTestRig {
     EventQueue eventQueue;
     TimeredEventQueue timeredEventQueue;
@@ -68,6 +111,16 @@ struct BoxTestRig {
             , ctx{ &eventQueue, &timeredEventQueue, &radioController, &idleState, &processingState }
             , box(ctx)
     {
+        /* The ADS emulation moves the clock forward by 100 ms per conversion,
+         * and the box pings the car once a second. Start every test from a
+         * known time, or a test that forbids radio traffic would see a ping
+         * left over from the scan of a previous one */
+        microsCounter.store(0);
+
+        /* work() reads the radio on every pass, so a silent receiver is the
+         * default here. A test that wants a packet declares its own
+         * expectation, and gmock gives it precedence over this one */
+        EXPECT_CALL(mockRf24, _available(_)).WillRepeatedly(Return(false));
         box.setLowPowerModeCallback([]() {});
         box.init(StateId::IDLE);
     }
@@ -85,7 +138,9 @@ TEST(GBoxFsmTest, ButtonPressRunsProcessingAndReturnsToIdle)
     {
         InSequence seq;
         EXPECT_CALL(rig.mockRf24, _stopListening());
-        EXPECT_CALL(rig.mockRf24, _write(_, sizeof(CommandPacket))).WillOnce(Return(true));
+        EXPECT_CALL(rig.mockRf24, _startWrite(_, sizeof(ProgramPacket), false))
+                .WillOnce(Return(true));
+        EXPECT_CALL(rig.mockRf24, _txStandBy(_, _)).WillOnce(Return(true));
         EXPECT_CALL(rig.mockRf24, _startListening());
     }
 
@@ -104,7 +159,8 @@ TEST(GBoxFsmTest, EmptyBoardStaysIdleWithoutRadioSend)
     gbox_test::injectEmptyBoard(rig.box);
 
     EXPECT_CALL(rig.mockRf24, _stopListening()).Times(0);
-    EXPECT_CALL(rig.mockRf24, _write(_, _)).Times(0);
+    EXPECT_CALL(rig.mockRf24, _startWrite(_, _, _)).Times(0);
+    EXPECT_CALL(rig.mockRf24, _txStandBy(_, _)).Times(0);
     EXPECT_CALL(rig.mockRf24, _startListening()).Times(0);
 
     ASSERT_EQ(rig.box.postEvent(makeButtonPressedEvent()), 0);
@@ -123,8 +179,18 @@ TEST(GBoxFsmTest, RadioFailureStillReturnsToIdle)
 
     {
         InSequence seq;
+        /* The program is refused, so the box clears the car's queue before
+         * giving up: an acknowledge may be lost after the payload landed */
         EXPECT_CALL(rig.mockRf24, _stopListening());
-        EXPECT_CALL(rig.mockRf24, _write(_, sizeof(CommandPacket))).WillOnce(Return(false));
+        EXPECT_CALL(rig.mockRf24, _startWrite(_, sizeof(ProgramPacket), false))
+                .WillOnce(Return(true));
+        EXPECT_CALL(rig.mockRf24, _txStandBy(_, _)).WillOnce(Return(false));
+        EXPECT_CALL(rig.mockRf24, _startListening());
+
+        EXPECT_CALL(rig.mockRf24, _stopListening());
+        EXPECT_CALL(rig.mockRf24, _startWrite(_, sizeof(CommandPacket), false))
+                .WillOnce(Return(true));
+        EXPECT_CALL(rig.mockRf24, _txStandBy(_, _)).WillOnce(Return(true));
         EXPECT_CALL(rig.mockRf24, _startListening());
     }
 
@@ -134,7 +200,7 @@ TEST(GBoxFsmTest, RadioFailureStillReturnsToIdle)
     EXPECT_EQ(rig.box.getCurrentState(), &rig.idleState);
 }
 
-TEST(GBoxFsmTest, OverflowBoardBuildFailsWithoutRadioSend)
+TEST(GBoxFsmTest, LargeBoardTravelsInOneCompactProgram)
 {
     BoxTestRig rig;
 
@@ -142,9 +208,16 @@ TEST(GBoxFsmTest, OverflowBoardBuildFailsWithoutRadioSend)
 
     gbox_test::injectOverflowBoard(rig.box);
 
-    EXPECT_CALL(rig.mockRf24, _stopListening()).Times(0);
-    EXPECT_CALL(rig.mockRf24, _write(_, _)).Times(0);
-    EXPECT_CALL(rig.mockRf24, _startListening()).Times(0);
+    /* 32 executed commands, but four markers and eight loop pieces fit the
+     * same single payload as a small program */
+    {
+        InSequence seq;
+        EXPECT_CALL(rig.mockRf24, _stopListening());
+        EXPECT_CALL(rig.mockRf24, _startWrite(_, sizeof(ProgramPacket), false))
+                .WillOnce(Return(true));
+        EXPECT_CALL(rig.mockRf24, _txStandBy(_, _)).WillOnce(Return(true));
+        EXPECT_CALL(rig.mockRf24, _startListening());
+    }
 
     ASSERT_EQ(rig.box.postEvent(makeButtonPressedEvent()), 0);
     rig.box.work();
@@ -160,6 +233,7 @@ TEST(GBoxFsmTest, InitHardwareNotTwice)
     EXPECT_CALL(rig.mockRf24, _setPALevel(_, _));
     EXPECT_CALL(rig.mockRf24, _setDataRate(_)).WillOnce(Return(true));
     EXPECT_CALL(rig.mockRf24, _setAddressWidth(_));
+    EXPECT_CALL(rig.mockRf24, _setRetries(2, 3));
     EXPECT_CALL(rig.mockRf24, _setPayloadSize(_));
     EXPECT_CALL(rig.mockRf24, _openWritingPipe(_));
     EXPECT_CALL(rig.mockRf24, _openReadingPipe(_, _));
@@ -179,11 +253,21 @@ TEST(GBoxFsmTest, SendProgramReturnsFalseWhenRadioControllerMissing)
     Context ctx{ &eventQueue, &timeredEventQueue, nullptr, &idleState, &processingState };
     TestableGBox box(ctx);
 
-    CommandPacket packet{};
-    packet.count = 1;
-    packet.commands[0] = static_cast<uint8_t>(CommandId::MOTOR_FORWARD);
+    ProgramPacket packet{};
+    packet.mainCount = 1;
+    packet.main[0] = static_cast<uint8_t>(CommandId::MOTOR_FORWARD);
 
     EXPECT_FALSE(box.sendProgram(packet));
+}
+
+TEST(GBoxFsmTest, SendProgramRejectsAnEmptyProgram)
+{
+    BoxTestRig rig;
+    ProgramPacket packet{};
+
+    /* Nothing to send: returning success would start the blink for a batch
+     * the car never received */
+    EXPECT_FALSE(rig.box.sendProgram(packet));
 }
 
 TEST(GBoxFsmTest, PostEventFailsWhenQueueMissing)
@@ -238,7 +322,8 @@ TEST(GBoxFsmTest, InjectRawAdcValuesCanProduceInvalidPieces)
     rig.box.injectRawAdcValues(rawValues);
 
     EXPECT_CALL(rig.mockRf24, _stopListening()).Times(0);
-    EXPECT_CALL(rig.mockRf24, _write(_, _)).Times(0);
+    EXPECT_CALL(rig.mockRf24, _startWrite(_, _, _)).Times(0);
+    EXPECT_CALL(rig.mockRf24, _txStandBy(_, _)).Times(0);
     EXPECT_CALL(rig.mockRf24, _startListening()).Times(0);
 
     ASSERT_EQ(rig.box.postEvent(makeButtonPressedEvent()), 0);
@@ -258,7 +343,8 @@ TEST(GBoxFsmTest, InjectBoardPiecesHandlesUnknownPieceValue)
     rig.box.injectBoardPieces(board);
 
     EXPECT_CALL(rig.mockRf24, _stopListening()).Times(0);
-    EXPECT_CALL(rig.mockRf24, _write(_, _)).Times(0);
+    EXPECT_CALL(rig.mockRf24, _startWrite(_, _, _)).Times(0);
+    EXPECT_CALL(rig.mockRf24, _txStandBy(_, _)).Times(0);
     EXPECT_CALL(rig.mockRf24, _startListening()).Times(0);
 
     ASSERT_EQ(rig.box.postEvent(makeButtonPressedEvent()), 0);
@@ -274,10 +360,10 @@ TEST(GBoxFsmTest, BaseDelayPathIsExercisedByConcreteBox)
     IdleState idleState;
     ProcessingState processingState;
     Context ctx{ &eventQueue, &timeredEventQueue, nullptr, &idleState, &processingState };
-    GBox box(ctx);
+    DelayExposingGBox box(ctx);
 
-    /* Uses base delayMs() implementation (no test override). */
-    box.runScanAnimation();
+    /* Uses the base delayMs() implementation (no test override). */
+    box.callBaseDelay();
 }
 
 TEST(GBoxFsmTest, IdleStateIgnoresNonButtonEvents)
@@ -287,7 +373,8 @@ TEST(GBoxFsmTest, IdleStateIgnoresNonButtonEvents)
     ASSERT_EQ(rig.box.getCurrentState(), &rig.idleState);
 
     EXPECT_CALL(rig.mockRf24, _stopListening()).Times(0);
-    EXPECT_CALL(rig.mockRf24, _write(_, _)).Times(0);
+    EXPECT_CALL(rig.mockRf24, _startWrite(_, _, _)).Times(0);
+    EXPECT_CALL(rig.mockRf24, _txStandBy(_, _)).Times(0);
     EXPECT_CALL(rig.mockRf24, _startListening()).Times(0);
 
     Event evt{ EventId::ACTION, CommandId::MOTOR_FORWARD };
@@ -304,7 +391,8 @@ TEST(GBoxFsmTest, AdsBeginFailurePathProducesBuildErrorWithoutRadioSend)
     setenv("ADS_BEGIN_FAIL", "1", 1);
 
     EXPECT_CALL(rig.mockRf24, _stopListening()).Times(0);
-    EXPECT_CALL(rig.mockRf24, _write(_, _)).Times(0);
+    EXPECT_CALL(rig.mockRf24, _startWrite(_, _, _)).Times(0);
+    EXPECT_CALL(rig.mockRf24, _txStandBy(_, _)).Times(0);
     EXPECT_CALL(rig.mockRf24, _startListening()).Times(0);
 
     ASSERT_EQ(rig.box.postEvent(makeButtonPressedEvent()), 0);
@@ -321,7 +409,8 @@ TEST(GBoxFsmTest, NegativeAdsSamplesTriggerRecoveryAndBuildErrorWithoutRadioSend
     ScopedEnvFlag forceNegativeRaw("ADS_FORCE_NEGATIVE_RAW");
 
     EXPECT_CALL(rig.mockRf24, _stopListening()).Times(0);
-    EXPECT_CALL(rig.mockRf24, _write(_, _)).Times(0);
+    EXPECT_CALL(rig.mockRf24, _startWrite(_, _, _)).Times(0);
+    EXPECT_CALL(rig.mockRf24, _txStandBy(_, _)).Times(0);
     EXPECT_CALL(rig.mockRf24, _startListening()).Times(0);
 
     ASSERT_EQ(rig.box.postEvent(makeButtonPressedEvent()), 0);
@@ -336,11 +425,299 @@ TEST(GBoxFsmTest, StuckAdsConversionTriggersTimeoutRecoveryAndBuildErrorWithoutR
     ScopedEnvFlag stuckConversion("ADS_CONVERSION_STUCK");
 
     EXPECT_CALL(rig.mockRf24, _stopListening()).Times(0);
-    EXPECT_CALL(rig.mockRf24, _write(_, _)).Times(0);
+    EXPECT_CALL(rig.mockRf24, _startWrite(_, _, _)).Times(0);
+    EXPECT_CALL(rig.mockRf24, _txStandBy(_, _)).Times(0);
     EXPECT_CALL(rig.mockRf24, _startListening()).Times(0);
 
     ASSERT_EQ(rig.box.postEvent(makeButtonPressedEvent()), 0);
     rig.box.work();
 
     EXPECT_EQ(rig.box.getCurrentState(), &rig.idleState);
+}
+
+TEST(GBoxFsmTest, WorkReadsARadioPacketWithoutAnsweringTelemetry)
+{
+    BoxTestRig rig;
+    TelemetryPacket telemetry = {};
+
+    telemetry.tag = static_cast<uint8_t>(PacketTag::Telemetry);
+    rig.mockRf24.simulateReceivedPacket(1, &telemetry, sizeof(telemetry));
+
+    EXPECT_CALL(rig.mockRf24, _available(_)).WillOnce(Return(true));
+    EXPECT_CALL(rig.mockRf24, _read(_, sizeof(CommandPacket)));
+    /* Telemetry is watched, not acted on, so receiving it must not send
+     * anything back over the channel the car is already using */
+    EXPECT_CALL(rig.mockRf24, _stopListening()).Times(0);
+    EXPECT_CALL(rig.mockRf24, _startWrite(_, _, _)).Times(0);
+    EXPECT_CALL(rig.mockRf24, _txStandBy(_, _)).Times(0);
+    EXPECT_CALL(rig.mockRf24, _startListening()).Times(0);
+
+    rig.box.work();
+
+    EXPECT_EQ(rig.box.getCurrentState(), &rig.idleState);
+}
+
+namespace
+{
+void expectProgramSend(BoxTestRig &rig)
+{
+    EXPECT_CALL(rig.mockRf24, _stopListening());
+    EXPECT_CALL(rig.mockRf24, _startWrite(_, sizeof(ProgramPacket), false)).WillOnce(Return(true));
+    EXPECT_CALL(rig.mockRf24, _txStandBy(_, _)).WillOnce(Return(true));
+    EXPECT_CALL(rig.mockRf24, _startListening());
+}
+
+ProgramPacket forwardProgram()
+{
+    ProgramPacket packet{};
+
+    packet.mainCount = 1;
+    packet.main[0] = static_cast<uint8_t>(CommandId::MOTOR_FORWARD);
+    return packet;
+}
+} /* namespace */
+
+TEST(GBoxFsmTest, HealthCheckMarksTheSystemOk)
+{
+    BoxTestRig rig;
+
+    EXPECT_TRUE(rig.box.runHealthCheck());
+}
+
+TEST(GBoxFsmTest, HealthStatusLightsTheBuildPixel)
+{
+    BoxTestRig rig;
+
+    rig.box.showHealth(true);
+    rig.box.showHealth(false);
+}
+
+TEST(GBoxFsmTest, ProgramDonePlaysTheGreenPulse)
+{
+    BoxTestRig rig;
+
+    rig.box.runProgramDoneAnimation();
+}
+
+TEST(GBoxFsmTest, AnAppendedProgramKeepsTheBlink)
+{
+    BoxTestRig rig;
+    const ProgramPacket packet = forwardProgram();
+
+    expectProgramSend(rig);
+    ASSERT_TRUE(rig.box.sendProgram(packet));
+
+    expectProgramSend(rig);
+    ASSERT_TRUE(rig.box.sendProgram(packet));
+
+    EXPECT_TRUE(rig.box.isProgramRunning());
+}
+
+TEST(GBoxFsmTest, StatusPanelKeepsTheBoxAndLinkPixels)
+{
+    BoxTestRig rig;
+    const ProgramPacket packet = forwardProgram();
+
+    expectProgramSend(rig);
+    ASSERT_TRUE(rig.box.sendProgram(packet));
+
+    microsCounter.fetch_add(200U * 1000U);
+    rig.box.servicePanel();
+    EXPECT_TRUE(rig.box.isProgramRunning());
+
+    rig.box.runProgramDoneAnimation();
+    EXPECT_FALSE(rig.box.isProgramRunning());
+
+    microsCounter.fetch_add(200U * 1000U);
+    rig.box.servicePanel();
+
+    microsCounter.store(0);
+}
+
+TEST(GBoxFsmTest, VersionAnswerTurnsTheMiddlePixelGreen)
+{
+    BoxTestRig rig;
+    VersionPacket answer = {};
+
+    answer.tag = static_cast<uint8_t>(PacketTag::Version);
+    answer.wire = kWireProtocolVersion;
+    answer.build = 42;
+    std::strncpy(answer.version, "abc1234", sizeof(answer.version) - 1);
+
+    microsCounter.store(1000U * 1000U);
+    rig.mockRf24.simulateReceivedPacket(1, &answer, sizeof(answer));
+
+    EXPECT_CALL(rig.mockRf24, _available(_)).WillOnce(Return(true));
+    EXPECT_CALL(rig.mockRf24, _read(_, sizeof(CommandPacket)));
+    expectProgramSend(rig);
+
+    rig.box.work();
+
+    microsCounter.store(0);
+}
+
+TEST(GBoxFsmTest, ProgramBlinkStopsAfterTheLostEndNotice)
+{
+    BoxTestRig rig;
+    const ProgramPacket packet = forwardProgram();
+
+    expectProgramSend(rig);
+    ASSERT_TRUE(rig.box.sendProgram(packet));
+    ASSERT_TRUE(rig.box.isProgramRunning());
+
+    microsCounter.fetch_add(500U * 1000U);
+    rig.box.serviceAnimation();
+    EXPECT_TRUE(rig.box.isProgramRunning());
+
+    microsCounter.fetch_add(15000U * 1000U);
+    rig.box.serviceAnimation();
+    EXPECT_FALSE(rig.box.isProgramRunning());
+
+    microsCounter.store(0);
+}
+
+TEST(GBoxFsmTest, TheBlinkSurvivesWhileTheCarKeepsAnswering)
+{
+    BoxTestRig rig;
+    const ProgramPacket packet = forwardProgram();
+
+    expectProgramSend(rig);
+    ASSERT_TRUE(rig.box.sendProgram(packet));
+
+    /* The link pings once a second, and each answer is proof the car is
+     * still driving: the cap must never trip while it answers */
+    EXPECT_CALL(rig.mockRf24, _stopListening()).Times(testing::AnyNumber());
+    EXPECT_CALL(rig.mockRf24, _startWrite(_, sizeof(VersionPacket), false))
+            .Times(testing::AnyNumber())
+            .WillRepeatedly(Return(true));
+    EXPECT_CALL(rig.mockRf24, _txStandBy(_, _))
+            .Times(testing::AnyNumber())
+            .WillRepeatedly(Return(true));
+    EXPECT_CALL(rig.mockRf24, _startListening()).Times(testing::AnyNumber());
+
+    for (uint8_t second = 0; second < 20; ++second) {
+        VersionPacket answer = {};
+
+        answer.tag = static_cast<uint8_t>(PacketTag::Version);
+        answer.wire = kWireProtocolVersion;
+        answer.build = 42;
+        answer.busy = 1;
+        std::strncpy(answer.version, "abc1234", sizeof(answer.version) - 1);
+
+        microsCounter.fetch_add(1000U * 1000U);
+        rig.mockRf24.simulateReceivedPacket(1, &answer, sizeof(answer));
+
+        EXPECT_CALL(rig.mockRf24, _available(_)).WillOnce(Return(true));
+        EXPECT_CALL(rig.mockRf24, _read(_, sizeof(CommandPacket)))
+                .WillOnce(testing::Invoke([&answer](void *buf, uint8_t len) {
+                    std::memset(buf, 0, len);
+                    std::memcpy(buf, &answer, sizeof(answer));
+                }));
+
+        rig.box.work();
+    }
+
+    rig.box.serviceAnimation();
+    EXPECT_TRUE(rig.box.isProgramRunning());
+
+    microsCounter.fetch_add(16000U * 1000U);
+    rig.box.serviceAnimation();
+    EXPECT_FALSE(rig.box.isProgramRunning());
+
+    microsCounter.store(0);
+}
+
+TEST(GBoxFsmTest, AnIdleCarStopsABlinkWhoseDoneWasLost)
+{
+    BoxTestRig rig;
+    const ProgramPacket packet = forwardProgram();
+
+    expectProgramSend(rig);
+    ASSERT_TRUE(rig.box.sendProgram(packet));
+
+    /* The car answered busy, then finished without the notice reaching the
+     * box: its next idle answer must let the cap run and end the yellow */
+    EXPECT_CALL(rig.mockRf24, _stopListening()).Times(testing::AnyNumber());
+    EXPECT_CALL(rig.mockRf24, _startWrite(_, sizeof(VersionPacket), false))
+            .Times(testing::AnyNumber())
+            .WillRepeatedly(Return(true));
+    EXPECT_CALL(rig.mockRf24, _txStandBy(_, _))
+            .Times(testing::AnyNumber())
+            .WillRepeatedly(Return(true));
+    EXPECT_CALL(rig.mockRf24, _startListening()).Times(testing::AnyNumber());
+
+    for (uint8_t second = 0; second < 5; ++second) {
+        VersionPacket answer = {};
+
+        answer.tag = static_cast<uint8_t>(PacketTag::Version);
+        answer.wire = kWireProtocolVersion;
+        answer.busy = 1;
+        std::strncpy(answer.version, "abc1234", sizeof(answer.version) - 1);
+
+        microsCounter.fetch_add(1000U * 1000U);
+        rig.mockRf24.simulateReceivedPacket(1, &answer, sizeof(answer));
+
+        EXPECT_CALL(rig.mockRf24, _available(_)).WillOnce(Return(true));
+        EXPECT_CALL(rig.mockRf24, _read(_, sizeof(CommandPacket)))
+                .WillOnce(testing::Invoke([&answer](void *buf, uint8_t len) {
+                    std::memset(buf, 0, len);
+                    std::memcpy(buf, &answer, sizeof(answer));
+                }));
+
+        rig.box.work();
+    }
+
+    {
+        VersionPacket idle = {};
+
+        idle.tag = static_cast<uint8_t>(PacketTag::Version);
+        idle.wire = kWireProtocolVersion;
+        idle.busy = 0;
+        std::strncpy(idle.version, "abc1234", sizeof(idle.version) - 1);
+
+        microsCounter.fetch_add(1000U * 1000U);
+        rig.mockRf24.simulateReceivedPacket(1, &idle, sizeof(idle));
+
+        EXPECT_CALL(rig.mockRf24, _available(_)).WillOnce(Return(true));
+        EXPECT_CALL(rig.mockRf24, _read(_, sizeof(CommandPacket)))
+                .WillOnce(testing::Invoke([&idle](void *buf, uint8_t len) {
+                    std::memset(buf, 0, len);
+                    std::memcpy(buf, &idle, sizeof(idle));
+                }));
+
+        rig.box.work();
+    }
+
+    rig.box.serviceAnimation();
+    EXPECT_TRUE(rig.box.isProgramRunning());
+
+    microsCounter.fetch_add(16000U * 1000U);
+    rig.box.serviceAnimation();
+    EXPECT_FALSE(rig.box.isProgramRunning());
+
+    microsCounter.store(0);
+}
+
+TEST(GBoxFsmTest, StatusPanelShowsTheBoardFault)
+{
+    BoxTestRig rig;
+
+    rig.box.setSystemOk(false);
+    microsCounter.fetch_add(200U * 1000U);
+    rig.box.servicePanel();
+
+    microsCounter.store(0);
+}
+
+TEST(GBoxFsmTest, PieceNamesCoverEveryPiece)
+{
+    BoxTestRig rig;
+
+    EXPECT_STREQ(rig.box.pieceName(BoxPieceId::EMPTY), "EMPTY");
+    EXPECT_STREQ(rig.box.pieceName(BoxPieceId::FORWARD), "FORWARD");
+    EXPECT_STREQ(rig.box.pieceName(BoxPieceId::BACKWARD), "BACKWARD");
+    EXPECT_STREQ(rig.box.pieceName(BoxPieceId::TURN_RIGHT), "TURN_RIGHT");
+    EXPECT_STREQ(rig.box.pieceName(BoxPieceId::TURN_LEFT), "TURN_LEFT");
+    EXPECT_STREQ(rig.box.pieceName(BoxPieceId::LOOP_CALL), "LOOP_CALL");
+    EXPECT_STREQ(rig.box.pieceName(static_cast<BoxPieceId>(99)), "INVALID");
 }

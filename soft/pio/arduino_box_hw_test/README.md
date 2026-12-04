@@ -32,7 +32,7 @@ The production and test firmware must agree on thresholds, so both read the same
 | `p` | Scan the 20 slots, build the production payload and send it to the car; the LEDs show the verdict (green ACK, amber empty, red refused, RF error no answer) |
 | `e` | Listen to `_box_`: prints the car's telemetry and log fragments until a key stops it |
 | `t` | Radio menu: `1` probes the chip over SPI, `2` prints the addresses and config, `3` sends a one command test program, `q` quits |
-| `dfu` | Type the three letters in a row to jump to the STM32 DFU bootloader |
+| `d` or `D` | Jump to the STM32 DFU bootloader; the PC link tool's `dfu` line starts with this `d` |
 | `reset` | Type the five letters in a row to reboot the MCU |
 | `b` | Deep sleep (STOP): the chip sleeps until the wake button (PB9) is pressed; the USB port drops and comes back after the wake |
 

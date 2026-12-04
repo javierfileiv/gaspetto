@@ -1,0 +1,165 @@
+# gaspetto_link
+
+`tools/gaspetto_link.py` is the PC side of the Gaspetto serial link. It talks to
+the NrfLink, to the box, or to both depending on the mode, and it covers three
+jobs: a plain console, flashing the car over the radio, and flashing the box
+over USB.
+
+```bash
+./tools/gaspetto_link.py                      # console on the default port
+./tools/gaspetto_link.py --port /dev/ttyUSB0  # NrfLink console
+./tools/gaspetto_link.py --ota                # car firmware over the radio
+./tools/gaspetto_link.py --box                # box firmware over USB DFU
+./tools/gaspetto_link.py --hw-test            # bench firmware over USB DFU
+```
+
+## The port
+
+The default port is the box's CDC device:
+
+```
+/dev/serial/by-id/usb-STMicroelectronics_BLACKPILL_F411CE_CDC_in_FS_Mode_337533823134-if00
+```
+
+`--port <port>` overrides it. `GASPETTO_LINK_PORT` does the same from the
+environment, and the older `GCAR_NRF_PORT` is still accepted as a fallback. The
+NrfLink is usually `/dev/ttyUSB0`, the box `/dev/ttyACM0`, but the `by-id` path
+is what survives a replug.
+
+## Console
+
+With no mode option the tool is a plain console, like `tio`. It opens the port
+without resetting the board, sends nothing, and prints everything that arrives.
+`Ctrl-]` leaves. On a box CDC port, `Ctrl-T` then `b` or `h` flashes the GBox
+or the hw-test bench without leaving the console. The local echo is on for the
+NrfLink and off for the box, because the box shell already echoes what it
+receives; `--echo` and `--no-echo` force the choice.
+
+`--logs N` reads the port for N seconds and leaves instead of handing the
+console over. Without a terminal on stdin and stdout, the tool uses the log
+window automatically.
+
+```bash
+./tools/gaspetto_link.py --port /dev/ttyACM0 --logs 5
+```
+
+### Flashing from the console
+
+When the console is on the box CDC, `Ctrl-T` opens a small menu: `b` builds and
+flashes `GBox_pio`, `h` builds and flashes `arduino_box_hw_test`, and any other
+key cancels. The tool closes the port, runs the build unless `--no-build` is
+set, sends the `D` DFU trigger, waits for `0483:df11`, runs `dfu-util`, then
+waits for the CDC device to come back and attaches the console to the firmware
+that is now running. The process never exits, so the same terminal goes from
+the bench shell to the production box shell, or back, without reopening the
+tool.
+
+The menu is disabled when the console port is the NrfLink (`ttyUSB`): the DFU
+trigger belongs to the box CDC, not to the radio bridge. Start the console on
+the box port to use it.
+
+```bash
+./tools/gaspetto_link.py --port /dev/ttyACM0
+# Ctrl-T b  -> flash GBox, then console on GBox
+# Ctrl-T h  -> flash hw_test, then console on the bench
+```
+
+## Car firmware over the radio (`--ota`)
+
+The car has no USB command channel, so its image travels over the nRF24 link.
+The relay on the port, the NrfLink or the GBox, turns a binary stream from its
+serial port into OTA packets. `--ota` rebuilds `GCar_pio` first, streams the
+image, then stays on the console so the car's boot lines can be read without
+opening another terminal.
+
+```bash
+./tools/gaspetto_link.py --ota
+./tools/gaspetto_link.py --ota --no-build
+./tools/gaspetto_link.py --ota --port /dev/ttyUSB0 --logs 10
+./tools/gaspetto_link.py --ota path/to/firmware.bin
+```
+
+`--no-build` sends the binary already in
+`GCar_pio/.pio/build/gcar/firmware.bin`. An explicit firmware path is taken
+as-is, without rebuilding. `--no-stay` uses the log window instead of the
+console hand-off.
+
+The stream starts with a `0x01` byte, then the image length and its CRC32 as two
+little-endian words, then the image itself in 28-byte chunks. The relay sends
+one credit per group of four packets, which paces the PC so the board's serial
+buffer never overruns. The car answers once when it is ready to take the image,
+and once more with the CRC verdict.
+
+The image is the raw firmware payload: the DFU suffix PlatformIO appends is
+stripped, and the CRC covers only what the receiver counts.
+
+This mode needs the relay firmware that understands the stream. The NrfLink
+does; the GBox relay is part of the same OTA work and must be flashed with it.
+
+## Box firmware over USB (`--box`)
+
+The box is its own relay, but it also has a USB CDC shell. `--box` (alias
+`--dfu`) rebuilds `GBox_pio`, writes `D` on the box's serial port, waits for
+the STM32 ROM bootloader to enumerate as `0483:df11`, then runs `dfu-util` on
+`0x08000000:leave`. The production shell compares its `d` command
+case-insensitively, so the same `D` works there.
+
+```bash
+./tools/gaspetto_link.py --box
+./tools/gaspetto_link.py --box --no-build
+./tools/gaspetto_link.py --box --port /dev/ttyACM0
+./tools/gaspetto_link.py --dfu path/to/firmware.bin
+```
+
+`--no-build` sends the binary already in
+`GBox_pio/.pio/build/blackpill_f411ce/firmware.bin`. An explicit firmware path
+is taken as-is. If the board is already in DFU mode, the script skips the serial
+step and flashes directly.
+
+The trigger is `D`: the bench reads it as a single key, and the production
+shell accepts it as its `d` command because the comparison ignores case. The
+firmware jumps to the ROM bootloader and releases the USB bus, so the CDC port
+disappears and the DFU device appears. `tools/dfu_upload.py` does the same job
+for `pio run -t upload` when PlatformIO drives the box project.
+
+If no DFU device appears, check the USB cable and try BOOT0 plus RESET as the
+last resort. If `dfu-util` is missing, install it before running the mode; the
+script checks for it before asking the box to jump.
+
+## Bench firmware over USB (`--hw-test`)
+
+The hardware-test bench, `soft/pio/arduino_box_hw_test`, is also an STM32
+application flashed at `0x08000000`. Its shell is single-key, and `D` is its
+DFU entry; the production shell accepts the same `D` as its `d` command. That
+is why one trigger covers both. `--hw-test` builds that project, writes `D` on
+the box port, waits for `0483:df11` and runs the same `dfu-util` step. It is
+the same operation as `--box`, only the project differs.
+
+```bash
+./tools/gaspetto_link.py --hw-test
+./tools/gaspetto_link.py --hw-test --no-build
+./tools/gaspetto_link.py --hw-test --port /dev/ttyACM0
+```
+
+`--no-build` sends the binary already in
+`arduino_box_hw_test/.pio/build/arduino_box_hw_test/firmware.bin`. An explicit
+firmware path is taken as-is. If the bench is already in DFU, the serial step
+is skipped. Once the bench is flashed, the same port can be asked for its
+normal console without any DFU step.
+
+## Requirements
+
+- PlatformIO (`pio` or `platformio`) for the default build step in `--ota` and
+  `--box`; `--no-build` and an explicit firmware path do not need it.
+- `dfu-util` for `--box`.
+- The relay firmware on the port for `--ota`, and a car that is powered and in
+  radio range.
+- The box and the car must run the same wire protocol version; the link
+  version is reported in the boot logs and in the version answers.
+
+## Related tools
+
+- `tools/dfu_upload.py` is the PlatformIO extra script for `GBox_pio`; it sends
+  the same `dfu` command and flashes the box.
+- `tools/gcar_dfu_upload.py` flashes the car through the NrfLink and its
+  bootloader record, not through the OTA stream.

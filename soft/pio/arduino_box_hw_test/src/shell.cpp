@@ -6,6 +6,7 @@
 #include "hwtest.h"
 
 #ifdef TEST_ADS1115
+
 /* The key list, shown on demand by '?'. Short and grouped: the boot only
  * prints a hint and the prompt, so the console stays readable */
 void shell_print_usb_help()
@@ -17,15 +18,15 @@ void shell_print_usb_help()
         Serial.println("   health mode");
         Serial.println("   h rerun cycle | c calibration | s health cycle");
         Serial.println("   e stream | r ping | l leds | t radio | v version");
-        Serial.println("   b deep sleep | D DFU bootloader | R reset | ? help");
+        Serial.println("   b deep sleep | d/D DFU bootloader | R reset | ? help");
     }
     else
     {
         Serial.println("   calibration mode");
         Serial.println("   c scan | s scan | h health");
-        Serial.println("   m live monitor | f frozen | k forget | j campaign");
+        Serial.println("   m live monitor | f frozen | T tune");
         Serial.println("   p send the board | e stream | r ping | l leds | t radio");
-        Serial.println("   v version | b deep sleep | D DFU bootloader | R reset | ? help");
+        Serial.println("   v version | b deep sleep | d/D DFU bootloader | R reset | ? help");
     }
 }
 
@@ -44,11 +45,6 @@ void shell_print_prompt()
     {
         Serial.print(mode);
         Serial.print("/radio> ");
-    }
-    else if (jig_active)
-    {
-        Serial.print(mode);
-        Serial.print("/jig> ");
     }
     else
     {
@@ -113,14 +109,15 @@ static uint8_t shell_ask_slot(const char *action)
 
         const int incoming = Serial.read();
 
-        if (incoming == '\r')
+        if (incoming == '\r' || incoming == '\n')
         {
+            if (any)
+            {
+                Serial.println();
+                break;
+            }
+            /* The line ending that came with the command: nothing typed yet */
             continue;
-        }
-        if (incoming == '\n')
-        {
-            Serial.println();
-            break;
         }
         if (incoming >= '0' && incoming <= '9')
         {
@@ -128,6 +125,16 @@ static uint8_t shell_ask_slot(const char *action)
             any   = true;
             Serial.print(static_cast<char>(incoming));
             continue;
+        }
+
+        /* Any other byte ends the entry once a digit is in: terminals send
+         * Enter as CR, LF, both, or an escape sequence, and the operator
+         * means to submit either way. Without digits it is a real key, so the
+         * prompt cancels and says so */
+        if (any)
+        {
+            Serial.println();
+            break;
         }
 
         Serial.println(" [cancelled]");
@@ -212,6 +219,19 @@ void shell_handle_usb_commands()
         const int incoming = Serial.read();
 
         shell_echo_typed_key(incoming);
+
+        /* The tune mode runs from the polling loop; any key stops it, so a
+         * sensor that shifted the idle more than the guard allows cannot
+         * trap the operator in "remove the piece" forever */
+        if (tune_is_active())
+        {
+            if (incoming != '\n' && incoming != '\r')
+            {
+                Serial.println();
+                tune_key(static_cast<char>(incoming));
+            }
+            continue;
+        }
 
         /* While a monitor runs, any key is a stop request, except 'p' inside
          * the car stream: there it sends the scanned program and the monitor
@@ -307,19 +327,6 @@ void shell_handle_usb_commands()
             continue;
         }
 
-        /* Jig mode intercepts its own keys, like the game does: the walk is
-         * driven by the polling loop and only the escape hatches are here */
-        if (jig_active)
-        {
-            if (incoming != '\n' && incoming != '\r')
-            {
-                Serial.println();
-                jig_run_key(static_cast<char>(incoming));
-            }
-            shell_print_prompt();
-            continue;
-        }
-
         /* Dangerous actions are uppercase so they never collide with a
          * single-key command. Lowercase 'r' pings the car: with the old
          * word matcher it was swallowed as the first letter of "reset" */
@@ -370,14 +377,6 @@ void shell_handle_usb_commands()
         case 'e':
             radio_run_car_stream_test();
             break;
-        case 'j':
-            if (test_mode != TestMode::Calibration)
-            {
-                Serial.println("   the jig campaign runs in calibration mode ('c')");
-                break;
-            }
-            jig_start_mode();
-            break;
         case 'm': {
             if (test_mode != TestMode::Calibration)
             {
@@ -404,19 +403,24 @@ void shell_handle_usb_commands()
             }
             break;
         }
-        case 'k': {
+        /* Empirical fine tuning: walk the real pieces and generate the row */
+        case 'T': {
             if (test_mode != TestMode::Calibration)
             {
-                Serial.println("   forgetting a slot works in calibration mode ('c')");
+                Serial.println("   the tune mode works in calibration mode ('c')");
                 break;
             }
-            const uint8_t slot = shell_ask_slot("forget");
+            const uint8_t slot = shell_ask_slot("tune");
             if (slot != 0)
             {
-                jig_forget_slot(static_cast<uint8_t>(slot - 1));
+                tune_begin(static_cast<uint8_t>(slot - 1));
             }
             break;
         }
+        /* Lowercase alias for the PC link tool: it writes the production
+         * shell's "dfu" line, and the first byte has to mean the same here.
+         * The standalone bench keeps D as its documented key */
+        case 'd':
         case 'D':
             Serial.println("   DFU: reflash or power-cycle to exit");
             enterDfuBootloader();

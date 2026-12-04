@@ -1,6 +1,7 @@
 /* Radio side of the bench: the program send test, the radio menu and the
  * car stream listener */
 #include "CommandPacket.h"
+#include "PacketTag.h"
 #include "PieceProgram.h"
 #include "RadioProtocol.h"
 #include "hwtest.h"
@@ -158,6 +159,10 @@ bool radio_begin()
      * shell drains pipe 1 between keys: a full FIFO stops the chip from
      * acknowledging, and the car then waits on every acknowledged send */
     radio.openReadingPipe(1, gbox_pipe_name);
+    /* stopConstCarrier() powers the chip down per the datasheet, so bring it
+     * back up explicitly and leave it listening: the probe must end in the
+     * state the bench runs in, not in one the first idle slice repairs */
+    radio.startListening();
     radio_print_registers();
     radio_ok = true;
     return true;
@@ -272,14 +277,14 @@ static void radio_run_send_feedback(void (*animation)())
 
 /* Scan -> build -> transmit, the chain production GBox runs when it
  * validates a program, without GBox itself: the decode is the compiled
- * per-slot row (scan_piece_for_raw, the one walk), the build is the shared
+ * per-slot row (piece_decode, the one walk), the build is the shared
  * buildProgramFromPieces, only the transport is this bench. The verdict
  * mirrors the production LED semantics: green on ACK, amber on an empty
  * board, red on a refused build, RF error when the car does not answer */
 void radio_run_send_pieces_test()
 {
     BoxBoardPieces board = {};
-    CommandPacket packet = {};
+    ProgramPacket packet = {};
     bool isEmpty         = true;
     bool hasLoopCall     = false;
     bool built           = false;
@@ -339,16 +344,31 @@ void radio_run_send_pieces_test()
         return;
     }
 
-    Serial.print("[send] program: ");
-    Serial.print(static_cast<int>(packet.count));
-    Serial.print(" command(s) [");
-    for (uint8_t i = 0; i < packet.count; ++i)
+    /* The program travels as its two zones: the main sequence keeps the
+     * LOOP_CALL markers and the loop zone rides beside it */
+    packet.tag = static_cast<uint8_t>(PacketTag::Program);
+
+    Serial.print("[send] program: main=");
+    Serial.print(static_cast<int>(packet.mainCount));
+    Serial.print(" [");
+    for (uint8_t i = 0; i < packet.mainCount; ++i)
     {
         if (i > 0)
         {
             Serial.print(' ');
         }
-        Serial.print(static_cast<int>(packet.commands[i]));
+        Serial.print(static_cast<int>(packet.main[i]));
+    }
+    Serial.print("] loop=");
+    Serial.print(static_cast<int>(packet.loopCount));
+    Serial.print(" [");
+    for (uint8_t i = 0; i < packet.loopCount; ++i)
+    {
+        if (i > 0)
+        {
+            Serial.print(' ');
+        }
+        Serial.print(static_cast<int>(packet.loop[i]));
     }
     Serial.println("]");
 
@@ -565,6 +585,10 @@ void radio_run_car_stream_test()
                 lastHeartbeatMs = millis();
                 break;
             }
+            case PacketTag::ProgramDone:
+                Serial.println("   [DONE] the car finished the command batch");
+                lastHeartbeatMs = millis();
+                break;
             case PacketTag::Log: {
                 const uint8_t flags   = buffer[1];
                 const uint8_t dataLen = flags & 0x7FU;

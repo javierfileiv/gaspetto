@@ -88,21 +88,15 @@ void shell_delay_with_usb(uint32_t totalMs);
 const char *scan_label_name(int index);
 
 /* ========================================== */
-/* jig.cpp - piece census and slot gain campaign */
+/* tune.cpp - empirical per-slot tune */
 /* ========================================== */
-/* Measures every piece once in one slot, then one piece across the board to
- * get each slot's gain, and derives the per-slot rows from the two. No
- * keypress during the campaign: the reading says when a piece is in */
-extern bool jig_active;
-
-void jig_start_mode();
-void jig_stop_mode();
-void jig_clear_captures();
-void jig_forget_slot(uint8_t slot);
-void jig_print_help();
-void jig_run_key(char key);
-void jig_poll();
-void jig_dump_captures();
+/* Walk the real pieces at the centre and the four corners, then generate
+ * the row from the measured ranges, in RAM. No keypress during a piece: the
+ * reading says when it settled and the blink says when to move */
+void tune_begin(uint8_t slot);
+bool tune_is_active();
+void tune_poll();
+void tune_key(char key);
 
 /* ========================================== */
 /* scan.cpp - calibration scan and slot monitor */
@@ -124,10 +118,6 @@ void scan_run_piece_calibration();
 /* Walk a zone in slot order and stop at the first EMPTY; false on the first
  * INVALID. Used by the "p" send test to read the board it transmits */
 bool scan_zone(uint8_t firstSlot, uint8_t endSlot, BoxBoardPieces &board, bool &sawLoopCall);
-
-/* The one piece decode: a raw reading against this slot's compiled row.
- * Every consumer (monitors, scan, radio send) goes through it */
-BoxPieceId scan_piece_for_raw(uint8_t slotIndex, int16_t raw);
 
 /* Mode state, defined by main.cpp and read by nearly every module */
 extern TestMode test_mode;
@@ -214,8 +204,8 @@ bool ads_read_single_ended_mean(const AdsTestEntry *entry, uint8_t channel, int1
 /* ========================================== */
 /* leds.cpp - APA106 status LEDs and animations */
 /* ========================================== */
-/* The chain is driven by the FastLED library (dedicated APA106
- * controller, RGB wire order measured on this batch) */
+/* The chain is driven by the shared led_strip module, which wraps FastLED
+ * with the APA106 controller and the RGB wire order measured on this batch */
 
 /* Pixels on the chain: each APA106 regenerates the signal for the next
  * one, so a pixel soldered later lights as soon as it is wired after the
@@ -224,13 +214,6 @@ bool ads_read_single_ended_mean(const AdsTestEntry *entry, uint8_t channel, int1
 #define APA_LED_COUNT 3
 #endif
 constexpr uint16_t APA_PIXEL_COUNT = APA_LED_COUNT;
-
-/* Global output level handed to FastLED (255 = full); override with
- * -D APA_LED_INTENSITY=n when full scale is too harsh on the bench */
-#ifndef APA_LED_INTENSITY
-#define APA_LED_INTENSITY 80
-#endif
-constexpr uint8_t APA_INTENSITY = APA_LED_INTENSITY;
 
 /* Prepare the data pin and send one dark frame; call it AFTER the 5V
  * rail is up and settled (the APA106 ignores frames while unpowered) */

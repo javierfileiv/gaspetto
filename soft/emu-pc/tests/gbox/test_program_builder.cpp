@@ -8,11 +8,27 @@
 #include <cstring>
 #include <gtest/gtest.h>
 
-TEST(GBoxProgramBuilderTest, ExpandsLoopSequenceIntoPayload)
+namespace
+{
+size_t executedCommands(const ProgramPacket &packet)
+{
+    size_t executed = 0;
+
+    for (uint8_t i = 0; i < packet.mainCount; ++i) {
+        executed += (packet.main[i] == static_cast<uint8_t>(CommandId::LOOP_CALL)) ?
+                            packet.loopCount :
+                            1U;
+    }
+
+    return executed;
+}
+} /* namespace */
+
+TEST(GBoxProgramBuilderTest, KeepsTheLoopZoneOutOfTheMainSequence)
 {
     BoxPieceId board[BOX_TOTAL_SLOTS];
     gbox_test::fillEmptyBoard(board);
-    CommandPacket packet{};
+    ProgramPacket packet{};
     bool isEmpty = false;
 
     board[0] = BoxPieceId::FORWARD;
@@ -28,34 +44,40 @@ TEST(GBoxProgramBuilderTest, ExpandsLoopSequenceIntoPayload)
 
     ASSERT_TRUE(ok);
     ASSERT_FALSE(isEmpty);
-    ASSERT_EQ(packet.count, 6);
-    EXPECT_EQ(packet.commands[0], static_cast<uint8_t>(CommandId::MOTOR_FORWARD));
-    EXPECT_EQ(packet.commands[1], static_cast<uint8_t>(CommandId::MOTOR_TURN_RIGHT));
-    EXPECT_EQ(packet.commands[2], static_cast<uint8_t>(CommandId::MOTOR_TURN_LEFT));
-    EXPECT_EQ(packet.commands[3], static_cast<uint8_t>(CommandId::MOTOR_FORWARD));
-    EXPECT_EQ(packet.commands[4], static_cast<uint8_t>(CommandId::MOTOR_BACKWARD));
-    EXPECT_EQ(packet.commands[5], static_cast<uint8_t>(CommandId::MOTOR_BACKWARD));
+    ASSERT_EQ(packet.mainCount, 4);
+    EXPECT_EQ(packet.main[0], static_cast<uint8_t>(CommandId::MOTOR_FORWARD));
+    EXPECT_EQ(packet.main[1], static_cast<uint8_t>(CommandId::MOTOR_TURN_RIGHT));
+    EXPECT_EQ(packet.main[2], static_cast<uint8_t>(CommandId::LOOP_CALL));
+    EXPECT_EQ(packet.main[3], static_cast<uint8_t>(CommandId::MOTOR_BACKWARD));
+
+    ASSERT_EQ(packet.loopCount, 3);
+    EXPECT_EQ(packet.loop[0], static_cast<uint8_t>(CommandId::MOTOR_TURN_LEFT));
+    EXPECT_EQ(packet.loop[1], static_cast<uint8_t>(CommandId::MOTOR_FORWARD));
+    EXPECT_EQ(packet.loop[2], static_cast<uint8_t>(CommandId::MOTOR_BACKWARD));
+
+    EXPECT_EQ(executedCommands(packet), 6);
 }
 
 TEST(GBoxProgramBuilderTest, RejectsEmptyBoard)
 {
     BoxPieceId board[BOX_TOTAL_SLOTS];
     gbox_test::fillEmptyBoard(board);
-    CommandPacket packet{};
+    ProgramPacket packet{};
     bool isEmpty = false;
 
     const bool ok = buildProgramFromPieces(board, packet, isEmpty);
 
     EXPECT_FALSE(ok);
     EXPECT_TRUE(isEmpty);
-    EXPECT_EQ(packet.count, 0);
+    EXPECT_EQ(packet.mainCount, 0);
+    EXPECT_EQ(packet.loopCount, 0);
 }
 
 TEST(GBoxProgramBuilderTest, StopsAtEmptyBeforeAnyPiece)
 {
     BoxPieceId board[BOX_TOTAL_SLOTS];
     gbox_test::fillEmptyBoard(board);
-    CommandPacket packet{};
+    ProgramPacket packet{};
     bool isEmpty = true;
 
     board[0] = BoxPieceId::EMPTY;
@@ -65,14 +87,14 @@ TEST(GBoxProgramBuilderTest, StopsAtEmptyBeforeAnyPiece)
 
     EXPECT_FALSE(ok);
     EXPECT_TRUE(isEmpty);
-    EXPECT_EQ(packet.count, 0);
+    EXPECT_EQ(packet.mainCount, 0);
 }
 
 TEST(GBoxProgramBuilderTest, StopsAtFirstEmptyInMainZone)
 {
     BoxPieceId board[BOX_TOTAL_SLOTS];
     gbox_test::fillEmptyBoard(board);
-    CommandPacket packet{};
+    ProgramPacket packet{};
     bool isEmpty = false;
 
     board[0] = BoxPieceId::FORWARD;
@@ -83,15 +105,16 @@ TEST(GBoxProgramBuilderTest, StopsAtFirstEmptyInMainZone)
 
     ASSERT_TRUE(ok);
     ASSERT_FALSE(isEmpty);
-    ASSERT_EQ(packet.count, 1);
-    EXPECT_EQ(packet.commands[0], static_cast<uint8_t>(CommandId::MOTOR_FORWARD));
+    ASSERT_EQ(packet.mainCount, 1);
+    EXPECT_EQ(packet.main[0], static_cast<uint8_t>(CommandId::MOTOR_FORWARD));
+    EXPECT_EQ(packet.loopCount, 0);
 }
 
 TEST(GBoxProgramBuilderTest, StopsAtFirstEmptyInLoopZone)
 {
     BoxPieceId board[BOX_TOTAL_SLOTS];
     gbox_test::fillEmptyBoard(board);
-    CommandPacket packet{};
+    ProgramPacket packet{};
     bool isEmpty = false;
 
     board[0] = BoxPieceId::LOOP_CALL;
@@ -104,29 +127,36 @@ TEST(GBoxProgramBuilderTest, StopsAtFirstEmptyInLoopZone)
 
     ASSERT_TRUE(ok);
     ASSERT_FALSE(isEmpty);
-    ASSERT_EQ(packet.count, 1);
-    EXPECT_EQ(packet.commands[0], static_cast<uint8_t>(CommandId::MOTOR_TURN_LEFT));
+    ASSERT_EQ(packet.mainCount, 1);
+    EXPECT_EQ(packet.main[0], static_cast<uint8_t>(CommandId::LOOP_CALL));
+    ASSERT_EQ(packet.loopCount, 1);
+    EXPECT_EQ(packet.loop[0], static_cast<uint8_t>(CommandId::MOTOR_TURN_LEFT));
+    EXPECT_EQ(executedCommands(packet), 1);
 }
 
-TEST(GBoxProgramBuilderTest, RejectsOverflowingLoopExpansion)
+TEST(GBoxProgramBuilderTest, KeepsAFullBoardCompact)
 {
     BoxPieceId board[BOX_TOTAL_SLOTS];
     std::memcpy(board, gbox_test::kOverflowBoardPieces, sizeof(board));
-    CommandPacket packet{};
+    ProgramPacket packet{};
     bool isEmpty = false;
 
+    /* Four loop calls over eight pieces execute 32 commands, but the wire
+     * carries four markers and eight pieces */
     const bool ok = buildProgramFromPieces(board, packet, isEmpty);
 
-    EXPECT_FALSE(ok);
-    EXPECT_FALSE(isEmpty);
-    EXPECT_EQ(packet.count, BOX_MAX_PAYLOAD_COMMANDS);
+    ASSERT_TRUE(ok);
+    ASSERT_FALSE(isEmpty);
+    EXPECT_EQ(packet.mainCount, 4);
+    EXPECT_EQ(packet.loopCount, 8);
+    EXPECT_EQ(executedCommands(packet), 32);
 }
 
 TEST(GBoxProgramBuilderTest, IgnoresLoopCallInLoopAreaWhenNoOtherPieces)
 {
     BoxPieceId board[BOX_TOTAL_SLOTS];
     gbox_test::fillEmptyBoard(board);
-    CommandPacket packet{};
+    ProgramPacket packet{};
     bool isEmpty = false;
 
     board[0] = BoxPieceId::LOOP_CALL;
@@ -136,14 +166,15 @@ TEST(GBoxProgramBuilderTest, IgnoresLoopCallInLoopAreaWhenNoOtherPieces)
 
     EXPECT_FALSE(ok);
     EXPECT_TRUE(isEmpty);
-    EXPECT_EQ(packet.count, 0);
+    EXPECT_EQ(packet.mainCount, 1);
+    EXPECT_EQ(packet.loopCount, 0);
 }
 
 TEST(GBoxProgramBuilderTest, IgnoresLoopCallInLoopArea)
 {
     BoxPieceId board[BOX_TOTAL_SLOTS];
     gbox_test::fillEmptyBoard(board);
-    CommandPacket packet{};
+    ProgramPacket packet{};
     bool isEmpty = false;
 
     board[0] = BoxPieceId::LOOP_CALL;
@@ -154,18 +185,18 @@ TEST(GBoxProgramBuilderTest, IgnoresLoopCallInLoopArea)
 
     ASSERT_TRUE(ok);
     ASSERT_FALSE(isEmpty);
-    ASSERT_EQ(packet.count, 1);
-    EXPECT_EQ(packet.commands[0], static_cast<uint8_t>(CommandId::MOTOR_FORWARD));
+    ASSERT_EQ(packet.mainCount, 1);
+    ASSERT_EQ(packet.loopCount, 1);
+    EXPECT_EQ(packet.loop[0], static_cast<uint8_t>(CommandId::MOTOR_FORWARD));
 }
 
 TEST(GBoxProgramBuilderTest, SupportsThreeLoopCallsWithFullLoopZone)
 {
     BoxPieceId board[BOX_TOTAL_SLOTS];
     gbox_test::fillEmptyBoard(board);
-    CommandPacket packet{};
+    ProgramPacket packet{};
     bool isEmpty = false;
 
-    /* 3 x 8 loop commands + 1 backward = 25, still within the 31 command payload. */
     board[0] = BoxPieceId::LOOP_CALL;
     board[1] = BoxPieceId::LOOP_CALL;
     board[2] = BoxPieceId::LOOP_CALL;
@@ -184,17 +215,18 @@ TEST(GBoxProgramBuilderTest, SupportsThreeLoopCallsWithFullLoopZone)
 
     ASSERT_TRUE(ok);
     ASSERT_FALSE(isEmpty);
-    ASSERT_EQ(packet.count, 25);
+    EXPECT_EQ(packet.mainCount, 4);
+    EXPECT_EQ(packet.loopCount, 8);
+    EXPECT_EQ(executedCommands(packet), 25);
 }
 
-TEST(GBoxProgramBuilderTest, RejectsFourthLoopCallWithFullLoopZone)
+TEST(GBoxProgramBuilderTest, BuildsFourthLoopCallWithFullLoopZone)
 {
     BoxPieceId board[BOX_TOTAL_SLOTS];
     gbox_test::fillEmptyBoard(board);
-    CommandPacket packet{};
+    ProgramPacket packet{};
     bool isEmpty = false;
 
-    /* 4 x 8 = 32 commands, one beyond the 31 command payload. */
     board[0] = BoxPieceId::LOOP_CALL;
     board[1] = BoxPieceId::LOOP_CALL;
     board[2] = BoxPieceId::LOOP_CALL;
@@ -212,19 +244,82 @@ TEST(GBoxProgramBuilderTest, RejectsFourthLoopCallWithFullLoopZone)
 
     const bool ok = buildProgramFromPieces(board, packet, isEmpty);
 
-    EXPECT_FALSE(ok);
-    EXPECT_FALSE(isEmpty);
-    EXPECT_EQ(packet.count, BOX_MAX_PAYLOAD_COMMANDS);
+    ASSERT_TRUE(ok);
+    ASSERT_FALSE(isEmpty);
+    EXPECT_EQ(packet.mainCount, 5);
+    EXPECT_EQ(packet.loopCount, 8);
+    EXPECT_EQ(executedCommands(packet), 33);
+}
+
+TEST(GBoxProgramBuilderTest, BuildsAFullBoardWithoutTheExpansion)
+{
+    BoxPieceId board[BOX_TOTAL_SLOTS];
+    gbox_test::fillEmptyBoard(board);
+    ProgramPacket packet{};
+    bool isEmpty = false;
+
+    /* Every main slot loops over a full loop zone: 96 commands to execute,
+     * twelve markers and eight pieces on the wire */
+    for (std::size_t slot = 0; slot < BOX_MAIN_SLOTS; ++slot) {
+        board[slot] = BoxPieceId::LOOP_CALL;
+    }
+    for (std::size_t slot = 0; slot < BOX_LOOP_SLOTS; ++slot) {
+        board[BOX_MAIN_SLOTS + slot] = BoxPieceId::FORWARD;
+    }
+
+    const bool ok = buildProgramFromPieces(board, packet, isEmpty);
+
+    ASSERT_TRUE(ok);
+    ASSERT_FALSE(isEmpty);
+    EXPECT_EQ(packet.mainCount, BOX_MAIN_SLOTS);
+    EXPECT_EQ(packet.loopCount, BOX_LOOP_SLOTS);
+    EXPECT_EQ(executedCommands(packet), BOX_MAX_EXECUTED_COMMANDS);
+    EXPECT_EQ(executedCommands(packet), 96);
+}
+
+TEST(GBoxProgramBuilderTest, LeavesTheLoopZoneOutWhenNoMarkerCallsIt)
+{
+    BoxPieceId board[BOX_TOTAL_SLOTS];
+    gbox_test::fillEmptyBoard(board);
+    ProgramPacket packet{};
+    bool isEmpty = false;
+
+    board[0] = BoxPieceId::FORWARD;
+    board[12] = BoxPieceId::TURN_LEFT;
+    board[13] = BoxPieceId::FORWARD;
+
+    const bool ok = buildProgramFromPieces(board, packet, isEmpty);
+
+    ASSERT_TRUE(ok);
+    ASSERT_FALSE(isEmpty);
+    EXPECT_EQ(packet.mainCount, 1);
+    EXPECT_EQ(packet.loopCount, 0);
 }
 
 TEST(GBoxProgramBuilderTest, RejectsInvalidTokenInMainArea)
 {
     BoxPieceId board[BOX_TOTAL_SLOTS];
     gbox_test::fillEmptyBoard(board);
-    CommandPacket packet{};
+    ProgramPacket packet{};
     bool isEmpty = false;
 
     board[0] = BoxPieceId::INVALID;
+
+    const bool ok = buildProgramFromPieces(board, packet, isEmpty);
+
+    EXPECT_FALSE(ok);
+    EXPECT_FALSE(isEmpty);
+}
+
+TEST(GBoxProgramBuilderTest, RejectsInvalidTokenInLoopArea)
+{
+    BoxPieceId board[BOX_TOTAL_SLOTS];
+    gbox_test::fillEmptyBoard(board);
+    ProgramPacket packet{};
+    bool isEmpty = false;
+
+    board[0] = BoxPieceId::FORWARD;
+    board[12] = BoxPieceId::INVALID;
 
     const bool ok = buildProgramFromPieces(board, packet, isEmpty);
 
@@ -236,7 +331,7 @@ TEST(GBoxProgramBuilderTest, RejectsUnknownMainTokenValue)
 {
     BoxPieceId board[BOX_TOTAL_SLOTS];
     gbox_test::fillEmptyBoard(board);
-    CommandPacket packet{};
+    ProgramPacket packet{};
     bool isEmpty = false;
 
     board[0] = static_cast<BoxPieceId>(0xFF);
@@ -245,38 +340,6 @@ TEST(GBoxProgramBuilderTest, RejectsUnknownMainTokenValue)
 
     EXPECT_FALSE(ok);
     EXPECT_FALSE(isEmpty);
-}
-
-TEST(GBoxProgramBuilderTest, RejectsOverflowWhenAppendingRegularMainPiece)
-{
-    BoxPieceId board[BOX_TOTAL_SLOTS];
-    gbox_test::fillEmptyBoard(board);
-    CommandPacket packet{};
-    bool isEmpty = false;
-
-    /* 5 loop calls with 6 loop commands each => 30 commands. */
-    board[0] = BoxPieceId::LOOP_CALL;
-    board[1] = BoxPieceId::LOOP_CALL;
-    board[2] = BoxPieceId::LOOP_CALL;
-    board[3] = BoxPieceId::LOOP_CALL;
-    board[4] = BoxPieceId::LOOP_CALL;
-
-    /* One normal append reaches 31, next normal append must fail. */
-    board[5] = BoxPieceId::FORWARD;
-    board[6] = BoxPieceId::BACKWARD;
-
-    board[12] = BoxPieceId::FORWARD;
-    board[13] = BoxPieceId::BACKWARD;
-    board[14] = BoxPieceId::TURN_LEFT;
-    board[15] = BoxPieceId::TURN_RIGHT;
-    board[16] = BoxPieceId::BACKWARD;
-    board[17] = BoxPieceId::FORWARD;
-
-    const bool ok = buildProgramFromPieces(board, packet, isEmpty);
-
-    EXPECT_FALSE(ok);
-    EXPECT_FALSE(isEmpty);
-    EXPECT_EQ(packet.count, BOX_MAX_PAYLOAD_COMMANDS);
 }
 
 TEST(GBoxProgramBuilderTest, MapsSlotsToExpectedAdsBusesAndAddresses)

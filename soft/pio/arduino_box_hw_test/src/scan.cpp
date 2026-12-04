@@ -2,6 +2,7 @@
  * decoding */
 #include "hwtest.h"
 #include "i2c3_bitbang.h"
+#include "piece_decode.h"
 
 #include <Adafruit_ADS1X15.h>
 
@@ -268,66 +269,10 @@ void scan_run_frozen_slot_monitor(uint8_t slotIndex)
     Serial.println("--- FROZEN MONITOR stopped ---");
 }
 
-/* Decode one raw reading with this slot's row of the per-slot threshold
- * table. The columns are ascending piece starts, so the first column below
- * which nothing matches means the slot is not calibrated: it decodes
- * INVALID rather than guessing with the global fallbacks. This is the only
- * decode in the firmware: the monitors, the scan and the radio send all go
- * through it, so a label printed here and a piece sent over the air can
- * never come from two different walks */
-/* Which piece each band carries. The bands ascend with the raw reading, so
- * this array is the single place where a name is bound to a physical family.
- * This batch was mounted with the opposite pole throughout, which puts the
- * greens at the bottom and the blues at the top; the operator asked for the
- * greens to be FORWARD and the reds LOOP_CALL, so the mapping follows the
- * measurement instead of asking twenty magnets to be flipped. Rebuilding the
- * pieces the other way round flips this array, nothing else */
-static const BoxPieceId BAND_PIECES[5] = {
-    BoxPieceId::FORWARD,    /* band 0: green 4 mm, the most negative */
-    BoxPieceId::TURN_RIGHT, /* band 1: yellow 2 mm */
-    BoxPieceId::EMPTY,      /* band 2: the slot's own idle level */
-    BoxPieceId::LOOP_CALL,  /* band 3: red 2 mm */
-    BoxPieceId::TURN_LEFT,  /* band 4: blue 4 mm, the most positive */
-};
-
-BoxPieceId scan_piece_for_raw(uint8_t slotIndex, int16_t raw)
-{
-    if (raw < 0)
-    {
-        return BoxPieceId::INVALID;
-    }
-    const uint16_t *t = GASPETTO_ADC_SLOT_THRESHOLDS[slotIndex];
-    if (t[GASPETTO_ADC_SLOT_COL_TURN_LEFT] == 0 || raw < t[GASPETTO_ADC_SLOT_COL_TURN_LEFT])
-    {
-        return BoxPieceId::INVALID;
-    }
-    if (raw < t[GASPETTO_ADC_SLOT_COL_LOOP_START])
-    {
-        return BAND_PIECES[0];
-    }
-    if (raw < t[GASPETTO_ADC_SLOT_COL_EMPTY])
-    {
-        return BAND_PIECES[1];
-    }
-    if (raw < t[GASPETTO_ADC_SLOT_COL_TURN_RIGHT])
-    {
-        return BAND_PIECES[2];
-    }
-    if (raw < t[GASPETTO_ADC_SLOT_COL_FORWARD])
-    {
-        return BAND_PIECES[3];
-    }
-    if (raw < t[GASPETTO_ADC_SLOT_COL_TO_REMOVE])
-    {
-        return BAND_PIECES[4];
-    }
-    return BoxPieceId::INVALID;
-}
-
 /* What the scan prints: the enum above under its label */
 static const char *scan_piece_label_for_raw(uint8_t slotIndex, int16_t raw)
 {
-    return scan_label_name(static_cast<int>(scan_piece_for_raw(slotIndex, raw)));
+    return scan_label_name(static_cast<int>(piece_decode(slotIndex, raw)));
 }
 
 void scan_run_piece_calibration()
@@ -360,6 +305,13 @@ void scan_run_piece_calibration()
      * production legacy table and the scan never used them */
     Serial.println("decode: per-slot rows, see row=[...] on each slot line");
 
+    /* The board has two sequences: the main run the car plays in order, and
+     * the loop zone a LOOP_CALL replays. Print them apart so a piece read at
+     * the zone boundary is obvious in the log */
+    Serial.print("--- MAIN ZONE (slots 1-");
+    Serial.print(static_cast<int>(BOX_MAIN_SLOTS));
+    Serial.println(") ---");
+
     /* No rail held around the scan: the readings below pulse it themselves,
      * exactly like the game and 'p' do. Holding it here would warm the board
      * through the whole scan, so this path would calibrate against a
@@ -368,6 +320,17 @@ void scan_run_piece_calibration()
     for (uint8_t deviceIndex = 0; deviceIndex < ADS_COUNT; ++deviceIndex)
     {
         const AdsTestEntry &entry = ADS_TESTS[deviceIndex];
+
+        /* Four channels per ADS chip: the fourth chip opens the loop zone,
+         * and the header prints even when that chip does not answer */
+        if (deviceIndex == BOX_MAIN_SLOTS / 4)
+        {
+            Serial.print("--- LOOP ZONE (slots ");
+            Serial.print(static_cast<int>(BOX_MAIN_SLOTS) + 1);
+            Serial.print('-');
+            Serial.print(static_cast<int>(BOX_TOTAL_SLOTS));
+            Serial.println(") ---");
+        }
 
         /* Check if device is accessible. The chip hangs on the sensor rail,
          * so take it for the probe and give it straight back: the readings
@@ -423,7 +386,7 @@ void scan_run_piece_calibration()
              * scan_piece_label_for_raw just compared against; uncalibrated slots
              * decode INVALID whatever they read */
             const uint16_t *row = GASPETTO_ADC_SLOT_THRESHOLDS[slotIndex];
-            if (row[GASPETTO_ADC_SLOT_COL_TURN_LEFT] == 0U)
+            if (!piece_slot_calibrated(slotIndex))
             {
                 Serial.print("row=uncalibrated ");
             }
@@ -484,8 +447,21 @@ void scan_run_piece_calibration()
     }
     else
     {
+        Serial.print("--- MAIN ZONE (slots 1-");
+        Serial.print(static_cast<int>(BOX_MAIN_SLOTS));
+        Serial.println(") ---");
+
         for (uint8_t slotIndex = 0; slotIndex < CALIBRATION_SLOT_COUNT; ++slotIndex)
         {
+            if (slotIndex == BOX_MAIN_SLOTS)
+            {
+                Serial.print("--- LOOP ZONE (slots ");
+                Serial.print(static_cast<int>(BOX_MAIN_SLOTS) + 1);
+                Serial.print('-');
+                Serial.print(static_cast<int>(BOX_TOTAL_SLOTS));
+                Serial.println(") ---");
+            }
+
             Serial.print("   slot ");
             Serial.print(static_cast<int>(slotIndex) + 1);
             Serial.print(": ");
@@ -565,7 +541,7 @@ static bool scan_one_slot(uint8_t slot, BoxBoardPieces &board)
         return false;
     }
 
-    const BoxPieceId piece = scan_piece_for_raw(slot, rawMean);
+    const BoxPieceId piece = piece_decode(slot, rawMean);
     Serial.print(": raw=");
     Serial.print(rawMean);
     Serial.print("  ");
@@ -586,6 +562,23 @@ static bool scan_one_slot(uint8_t slot, BoxBoardPieces &board)
  * the build-error LEDs */
 bool scan_zone(uint8_t firstSlot, uint8_t endSlot, BoxBoardPieces &board, bool &sawLoopCall)
 {
+    /* The send test walks the two zones as two calls: name the zone before
+     * its slot lines so the operator can tell where the loop starts */
+    if (firstSlot == 0)
+    {
+        Serial.print("--- MAIN ZONE (slots 1-");
+        Serial.print(static_cast<int>(BOX_MAIN_SLOTS));
+        Serial.println(") ---");
+    }
+    else if (firstSlot == BOX_MAIN_SLOTS)
+    {
+        Serial.print("--- LOOP ZONE (slots ");
+        Serial.print(static_cast<int>(BOX_MAIN_SLOTS) + 1);
+        Serial.print('-');
+        Serial.print(static_cast<int>(BOX_TOTAL_SLOTS));
+        Serial.println(") ---");
+    }
+
     for (uint8_t slot = firstSlot; slot < endSlot; ++slot)
     {
         if (!scan_one_slot(slot, board))

@@ -64,9 +64,7 @@ goes quiet to save power until the next button press.
 - `soft/pio`: PlatformIO firmware projects
 	- `GCar_pio`, `GBox_pio`: robot and box firmware
 	- `GCar_boot`: the robot bootloader, flashed by hand
-	- `NrfLink_pio`: radio link test tool for Arduino Uno + NRF24L01 — sends motor
-	commands to the car over the radio, and can put the car in its DFU
-	bootloader
+	- `NrfLink_pio`: radio link test tool for Arduino Uno + NRF24L01
 	- hardware test apps
 - `tools`: helper scripts used locally and in CI
 - `.github/workflows`: CI workflows
@@ -132,6 +130,25 @@ bootloader.
 A failed request costs nothing: the application was never touched, so a RESET
 boots it again through the bootloader. BOOT0 plus RESET remains available as a
 last resort.
+
+## The serial link tool
+
+`tools/gaspetto_link.py` is the PC side of the radio link. It attaches to the
+NrfLink or the box, streams the car image over the radio, or flashes the box
+itself through its serial DFU command.
+
+```bash
+./tools/gaspetto_link.py --port /dev/ttyUSB0   # NrfLink console
+./tools/gaspetto_link.py --port /dev/ttyACM0   # box console
+./tools/gaspetto_link.py --ota                 # car firmware over the radio
+./tools/gaspetto_link.py --box                 # box firmware over USB DFU
+```
+
+On the box CDC, `Ctrl-T` then `b` or `h` builds and flashes the GBox or the
+`hw_test` bench and returns to the same console. See
+[tools/gaspetto_link.md](tools/gaspetto_link.md) for the modes, options,
+environment variables and the transfer details. `GASPETTO_LINK_PORT` overrides
+the default port; the older `GCAR_NRF_PORT` still works.
 
 ### Memory layout
 
