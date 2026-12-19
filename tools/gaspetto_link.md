@@ -72,6 +72,11 @@ serial port into OTA packets. `--ota` rebuilds `GCar_pio` first, streams the
 image, then stays on the console so the car's boot lines can be read without
 opening another terminal.
 
+After an accepted image the NrfLink stays in its OTA/box mode (mode 2), which
+only listens on `_box_` for the car's telemetry and logs and emits nothing until
+a key asks for another mode. Keys `1`, `2` and `3` remain available in the
+attached console to return to car emulation, box/sender or quiet mode.
+
 ```bash
 ./tools/gaspetto_link.py --ota
 ./tools/gaspetto_link.py --ota --no-build
@@ -108,6 +113,7 @@ case-insensitively, so the same `D` works there.
 ./tools/gaspetto_link.py --box
 ./tools/gaspetto_link.py --box --no-build
 ./tools/gaspetto_link.py --box --port /dev/ttyACM0
+./tools/gaspetto_link.py --box --slow
 ./tools/gaspetto_link.py --dfu path/to/firmware.bin
 ```
 
@@ -115,6 +121,11 @@ case-insensitively, so the same `D` works there.
 `GBox_pio/.pio/build/blackpill_f411ce/firmware.bin`. An explicit firmware path
 is taken as-is. If the board is already in DFU mode, the script skips the serial
 step and flashes directly.
+
+`--slow` passes `dfu-util -t 512` to use 512-byte USB transfers instead of the
+2048-byte default. dfu-util has no delay option, so smaller transfers are the
+slow path when a cable or hub gives `LIBUSB_ERROR_PIPE` during download. The
+option works with `--box`, `--hw-test`, and the console flash menu.
 
 The trigger is `D`: the bench reads it as a single key, and the production
 shell accepts it as its `d` command because the comparison ignores case. The

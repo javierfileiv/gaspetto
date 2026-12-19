@@ -78,6 +78,9 @@ DFU_TIMEOUT = 10.0
 # back before the console can attach to the new firmware
 CONSOLE_PORT_TIMEOUT = 20.0
 GBOX_APP_ADDRESS = "0x08000000"
+# dfu-util has no delay setting; reducing the USB transfer size slows the
+# download and gives flaky cables or hubs smaller bursts to carry
+DFU_SLOW_TRANSFER_SIZE = 512
 
 
 def _root():
@@ -373,7 +376,7 @@ def _wait_for_dfu(timeout):
     return False
 
 
-def _flash_box(firmware):
+def _flash_box(firmware, slow=False):
     dfu = shutil.which("dfu-util")
     if dfu is None:
         print("[box] dfu-util not found")
@@ -383,14 +386,20 @@ def _flash_box(firmware):
         dfu,
         "-d", f"{DFU_VID}:{DFU_PID}",
         "-a", "0",
+    ]
+    if slow:
+        cmd.extend(["-t", str(DFU_SLOW_TRANSFER_SIZE)])
+        print(f"[box] slow DFU transfer: {DFU_SLOW_TRANSFER_SIZE}-byte USB transfers",
+              flush=True)
+    cmd.extend([
         "-s", f"{GBOX_APP_ADDRESS}:leave",
         "-D", firmware,
-    ]
+    ])
     print(" ".join(cmd), flush=True)
     return subprocess.call(cmd)
 
 
-def _flash_box_mode(port, firmware, build, build_function):
+def _flash_box_mode(port, firmware, build, build_function, slow=False):
     if build:
         code = build_function()
         if code != 0:
@@ -418,7 +427,7 @@ def _flash_box_mode(port, firmware, build, build_function):
                   "and press RESET.")
             return 1
 
-    code = _flash_box(firmware)
+    code = _flash_box(firmware, slow)
     if code == 0:
         print("[box] Flash complete.", flush=True)
     return code
@@ -668,7 +677,7 @@ def _wait_for_port(port, timeout=CONSOLE_PORT_TIMEOUT):
     return False
 
 
-def _console_session(port, echo, allow_flash, build):
+def _console_session(port, echo, allow_flash, build, slow=False):
     """Keep the tio-like console alive across a flash: close the port, build
     and flash the chosen target, wait for the CDC device to come back, then
     attach again to whichever firmware is now running"""
@@ -703,7 +712,7 @@ def _console_session(port, echo, allow_flash, build):
             build_function = _build_hwtest
 
         print(f"\n[link] Flashing {label} ...", flush=True)
-        code = _flash_box_mode(port, firmware, build, build_function)
+        code = _flash_box_mode(port, firmware, build, build_function, slow)
         if code != 0:
             print("[link] Flash failed; waiting for the port to come back ...", flush=True)
 
@@ -830,7 +839,7 @@ def _stream(fd, payload):
 
 def _usage():
     print("usage: gaspetto_link.py [--ota | --box | --hw-test | --import FILE] [--no-build]")
-    print("                        [--port <port>] [--logs N] [--no-stay]")
+    print("                        [--port <port>] [--logs N] [--no-stay] [--slow]")
     print("                        [--echo|--no-echo] [firmware.bin]")
     print("       no option: attach to the port like tio, Ctrl-] to leave;")
     print("                  Ctrl-T then b/h flashes GBox or hw_test")
@@ -842,6 +851,8 @@ def _usage():
     print("       the DFU request is 'D' on both shells")
     print("       --no-build: with --ota, --box, --hw-test or the console menu,")
     print("                   use the binary already built")
+    print(f"       --slow: with --box/--hw-test or the console flash menu, pass")
+    print(f"               dfu-util -t {DFU_SLOW_TRANSFER_SIZE} (smaller USB transfers)")
     print("       --logs N: read the port for N seconds and leave, no hand-off")
     print("       --no-stay: with --ota, use the log window instead of the console")
     print("       --echo / --no-echo: force or suppress the local echo;")
@@ -860,6 +871,7 @@ def _main(argv):
     ota = "--ota" in argv
     hw_test = "--hw-test" in argv
     box = "--box" in argv or "--dfu" in argv or hw_test
+    slow = "--slow" in argv
     if ota and box:
         print("[link] --ota flashes the car, --box/--hw-test flashes a board: pick one")
         return 1
@@ -926,7 +938,7 @@ def _main(argv):
         else:
             port = port or "(already in DFU)"
 
-        return _flash_box_mode(port, firmware, build, build_function)
+        return _flash_box_mode(port, firmware, build, build_function, slow)
 
     port = port or _resolve_port()
     if port is None:
@@ -959,7 +971,7 @@ def _main(argv):
         if not allow_flash:
             print("[link] The console port is not the box CDC; flash keys are disabled.",
                   flush=True)
-        return _console_session(port, echo, allow_flash, "--no-build" not in argv)
+        return _console_session(port, echo, allow_flash, "--no-build" not in argv, slow)
 
     firmware = _default_firmware()
 
