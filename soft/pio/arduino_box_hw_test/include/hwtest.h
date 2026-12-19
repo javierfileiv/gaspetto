@@ -98,7 +98,7 @@ void tune_key(char key);
 /* Both the validation campaign and the tune in progress encode a byte record.
  * The buffer holds one record at a time; the validation record is written in
  * sector 7 and the tune record in sector 6, so the two erases never overlap */
-constexpr uint16_t STORE_BUFFER_SIZE = 512;
+constexpr uint16_t STORE_BUFFER_SIZE = 1024;
 
 void store_reset();
 uint8_t store_get_u8(uint16_t position);

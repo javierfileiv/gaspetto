@@ -60,7 +60,7 @@ constexpr uint32_t VALIDATE_SLOT_HOLD_MS = 1500;
  * reading and the detection itself runs at the bench's maximum rate */
 constexpr uint32_t VALIDATE_REMOVE_BLINK_MS = 400;
 
-/* A piece that reads below the presence delta would leave the mode waiting
+/* A piece that reads below the presence delta would leave the walk waiting
  * forever with a yellow strip: after this long, say what to check */
 constexpr uint32_t VALIDATE_WAIT_HINT_MS = 10000;
 
@@ -101,6 +101,7 @@ static bool validate_led_powered    = false;
 static uint8_t validate_slot        = 0;
 static uint8_t validate_index       = 0;
 static uint8_t validate_next        = 0;
+static int8_t validate_back_index   = -1;
 /* Where the walk resumes after a jump detour; persisted so a reset in the
  * middle of the detour still comes back to the same place */
 static bool validate_return_valid   = false;
@@ -115,6 +116,15 @@ static uint16_t validate_piece_bad[VALIDATE_COUNT]           = {};
 static uint16_t validate_piece_read_fail[VALIDATE_COUNT]     = {};
 static int16_t validate_piece_first_bad[VALIDATE_COUNT]      = {};
 static uint8_t validate_piece_first_bad_type[VALIDATE_COUNT] = {};
+static bool validate_piece_touched[VALIDATE_COUNT]           = {};
+
+/* Per-slot campaign state: every slot keeps its verdicts and the threshold
+ * row it was checked against, so a later table change only clears the
+ * families whose band edges moved. 0xFF marks a legacy slot whose per-piece
+ * detail was not stored by an older record */
+static uint8_t validate_slot_result[GASPETTO_ADC_SLOTS][VALIDATE_COUNT]  = {};
+static uint16_t validate_slot_row[GASPETTO_ADC_SLOTS][GASPETTO_ADC_COLS] = {};
+constexpr uint8_t VALIDATE_RESULT_UNKNOWN                                = 0xFF;
 
 /* Finished slots, for the session summary printed at pause and at the end */
 static uint8_t validate_slot_ok[GASPETTO_ADC_SLOTS]   = {};
@@ -160,6 +170,18 @@ static void validate_finish_slot();
 static void validate_finish_session();
 static void validate_next_slot();
 static void validate_advance();
+static void validate_clear_piece(uint8_t index);
+static void validate_reset_scratch();
+static void validate_reset_empty();
+static uint8_t validate_band_for_piece(uint8_t piece);
+static void validate_store_save(bool sessionValid);
+static void validate_sync_current_results();
+static void validate_load_slot_results(uint8_t slot);
+static void validate_update_next();
+static uint8_t validate_first_pending();
+static uint8_t validate_next_pending_after(uint8_t index);
+static uint8_t validate_affected_types(uint8_t slot, const uint16_t storedRow[GASPETTO_ADC_COLS]);
+static void validate_print_affected_types(uint8_t types);
 
 /* ========================================== */
 /* Flash record */
@@ -170,26 +192,33 @@ static void validate_advance();
  * every few pieces instead of every reading: a reset costs at most the last
  * few verdicts. The upload guard in platformio.ini keeps the application
  * below both sectors */
-constexpr uint8_t VALIDATE_STORE_MAGIC_A       = 0x56; /* 'V' */
-constexpr uint8_t VALIDATE_STORE_MAGIC_B       = 0x52; /* 'R' */
-constexpr uint8_t VALIDATE_STORE_VERSION       = 2;
-constexpr uint8_t VALIDATE_STORE_VERSION_FIRST = 1;
-constexpr uint16_t VALIDATE_STORE_ROW_POS      = 10;
-constexpr uint16_t VALIDATE_STORE_HEADER       = VALIDATE_STORE_ROW_POS + GASPETTO_ADC_COLS * 2;
-constexpr uint16_t VALIDATE_STORE_PIECE_SIZE   = 14;
-constexpr uint16_t VALIDATE_STORE_SLOT_SIZE    = 4;
-constexpr uint16_t VALIDATE_STORE_PIECES_POS   = VALIDATE_STORE_HEADER;
+constexpr uint8_t VALIDATE_STORE_MAGIC_A        = 0x56; /* 'V' */
+constexpr uint8_t VALIDATE_STORE_MAGIC_B        = 0x52; /* 'R' */
+constexpr uint8_t VALIDATE_STORE_VERSION        = 3;
+constexpr uint8_t VALIDATE_STORE_VERSION_SECOND = 2;
+constexpr uint8_t VALIDATE_STORE_VERSION_FIRST  = 1;
+constexpr uint16_t VALIDATE_STORE_ROW_POS       = 10;
+constexpr uint16_t VALIDATE_STORE_HEADER        = VALIDATE_STORE_ROW_POS + GASPETTO_ADC_COLS * 2;
+constexpr uint16_t VALIDATE_STORE_PIECE_SIZE    = 14;
+constexpr uint16_t VALIDATE_STORE_SLOT_SIZE     = 4;
+constexpr uint16_t VALIDATE_STORE_PIECES_POS    = VALIDATE_STORE_HEADER;
 constexpr uint16_t VALIDATE_STORE_SLOTS_POS =
     VALIDATE_STORE_PIECES_POS + VALIDATE_COUNT * VALIDATE_STORE_PIECE_SIZE;
 constexpr uint16_t VALIDATE_STORE_RETURN_POS =
     VALIDATE_STORE_SLOTS_POS + GASPETTO_ADC_SLOTS * VALIDATE_STORE_SLOT_SIZE;
-constexpr uint16_t VALIDATE_STORE_CHECKSUM_POS = VALIDATE_STORE_RETURN_POS + 2;
-constexpr uint16_t VALIDATE_STORE_TOTAL        = VALIDATE_STORE_CHECKSUM_POS + 2;
+constexpr uint16_t VALIDATE_STORE_SLOT_ROWS_POS = VALIDATE_STORE_RETURN_POS + 2;
+constexpr uint16_t VALIDATE_STORE_SLOT_ROW_SIZE = GASPETTO_ADC_COLS * 2;
+constexpr uint16_t VALIDATE_STORE_SLOT_RESULTS_POS =
+    VALIDATE_STORE_SLOT_ROWS_POS + GASPETTO_ADC_SLOTS * VALIDATE_STORE_SLOT_ROW_SIZE;
+constexpr uint16_t VALIDATE_STORE_CHECKSUM_POS =
+    VALIDATE_STORE_SLOT_RESULTS_POS + GASPETTO_ADC_SLOTS * VALIDATE_COUNT;
+constexpr uint16_t VALIDATE_STORE_TOTAL = VALIDATE_STORE_CHECKSUM_POS + 2;
 
-/* Version 1 had its checksum where the return point now sits: the slot and
- * piece blocks did not move, so a record written before the jump existed is
- * still readable and simply comes back without a return point */
-constexpr uint16_t VALIDATE_STORE_CHECKSUM_POS_FIRST = VALIDATE_STORE_RETURN_POS;
+/* Version 1 had its checksum where the return point now sits, and version 2
+ * put it just after the return point. The slot and piece blocks did not move,
+ * so older records stay readable and simply lack the per-slot detail */
+constexpr uint16_t VALIDATE_STORE_CHECKSUM_POS_FIRST  = VALIDATE_STORE_RETURN_POS;
+constexpr uint16_t VALIDATE_STORE_CHECKSUM_POS_SECOND = VALIDATE_STORE_RETURN_POS + 2;
 
 /* The record sits at 0x0807E000 in sector 7, the address the previous store
  * used, so an existing record stays readable. The tune owns sector 6, so the
@@ -226,8 +255,10 @@ static bool validate_store_phase_valid(ValidatePhase phase)
     }
 }
 
-static void validate_store_restore()
+static void validate_store_restore(uint8_t version)
 {
+    validate_slot = store_get_u8(4);
+
     for (uint8_t index = 0; index < VALIDATE_COUNT; ++index)
     {
         const uint16_t base =
@@ -240,6 +271,7 @@ static void validate_store_restore()
         validate_piece_read_fail[index]      = store_get_u16(base + 9);
         validate_piece_first_bad[index]      = static_cast<int16_t>(store_get_u16(base + 11));
         validate_piece_first_bad_type[index] = store_get_u8(base + 13);
+        validate_piece_touched[index]        = false;
     }
 
     for (uint8_t slot = 0; slot < GASPETTO_ADC_SLOTS; ++slot)
@@ -252,13 +284,178 @@ static void validate_store_restore()
         validate_slot_done[slot] = store_get_u8(base + 3) != 0;
     }
 
-    validate_slot       = store_get_u8(4);
     validate_index      = store_get_u8(5);
     validate_next       = store_get_u8(6);
     validate_phase      = static_cast<ValidatePhase>(store_get_u8(7));
     validate_empty_mean = store_get_u16(8);
     validate_session    = true;
     validate_unsaved    = 0;
+
+    if (version >= VALIDATE_STORE_VERSION)
+    {
+        for (uint8_t slot = 0; slot < GASPETTO_ADC_SLOTS; ++slot)
+        {
+            const uint16_t rowBase = static_cast<uint16_t>(VALIDATE_STORE_SLOT_ROWS_POS +
+                                                           slot * VALIDATE_STORE_SLOT_ROW_SIZE);
+            for (uint8_t column = 0; column < GASPETTO_ADC_COLS; ++column)
+            {
+                validate_slot_row[slot][column] =
+                    store_get_u16(static_cast<uint16_t>(rowBase + column * 2));
+            }
+            const uint16_t resultBase =
+                static_cast<uint16_t>(VALIDATE_STORE_SLOT_RESULTS_POS + slot * VALIDATE_COUNT);
+            for (uint8_t index = 0; index < VALIDATE_COUNT; ++index)
+            {
+                validate_slot_result[slot][index] = store_get_u8(resultBase + index);
+            }
+        }
+        for (uint8_t index = 0; index < VALIDATE_COUNT; ++index)
+        {
+            validate_slot_result[validate_slot][index] =
+                static_cast<uint8_t>(validate_piece_result[index]);
+        }
+        return;
+    }
+
+    /* Older records only kept per-piece detail for the slot in progress */
+    for (uint8_t slot = 0; slot < GASPETTO_ADC_SLOTS; ++slot)
+    {
+        for (uint8_t column = 0; column < GASPETTO_ADC_COLS; ++column)
+        {
+            validate_slot_row[slot][column] = GASPETTO_ADC_SLOT_THRESHOLDS[slot][column];
+            if (slot == validate_slot)
+            {
+                validate_slot_row[slot][column] =
+                    store_get_u16(static_cast<uint16_t>(VALIDATE_STORE_ROW_POS + column * 2));
+            }
+        }
+        for (uint8_t index = 0; index < VALIDATE_COUNT; ++index)
+        {
+            if (slot == validate_slot)
+            {
+                validate_slot_result[slot][index] =
+                    static_cast<uint8_t>(validate_piece_result[index]);
+            }
+            else
+            {
+                validate_slot_result[slot][index] = validate_slot_done[slot] ?
+                                                        VALIDATE_RESULT_UNKNOWN :
+                                                        static_cast<uint8_t>(ValidateResult::None);
+            }
+        }
+    }
+}
+
+static uint8_t validate_affected_types(uint8_t slot, const uint16_t storedRow[GASPETTO_ADC_COLS])
+{
+    uint8_t types = 0;
+
+    for (uint8_t type = 0; type < VALIDATE_TYPE_COUNT; ++type)
+    {
+        const uint8_t band          = validate_band_for_piece(VALIDATE_TYPES[type]);
+        const uint16_t compiledLow  = (band == 0U) ? GASPETTO_ADC_SLOT_FLOOR :
+                                                     GASPETTO_ADC_SLOT_THRESHOLDS[slot][band - 1U];
+        const uint16_t compiledHigh = (band == 4U) ? GASPETTO_ADC_SLOT_MAX :
+                                                     GASPETTO_ADC_SLOT_THRESHOLDS[slot][band];
+        const uint16_t storedLow    = (band == 0U) ? GASPETTO_ADC_SLOT_FLOOR : storedRow[band - 1U];
+        const uint16_t storedHigh   = (band == 4U) ? GASPETTO_ADC_SLOT_MAX : storedRow[band];
+        if ((compiledLow != storedLow) || (compiledHigh != storedHigh))
+        {
+            types |= static_cast<uint8_t>(1U << type);
+        }
+    }
+    return types;
+}
+
+static void validate_print_affected_types(uint8_t types)
+{
+    bool first = true;
+    for (uint8_t type = 0; type < VALIDATE_TYPE_COUNT; ++type)
+    {
+        if ((types & static_cast<uint8_t>(1U << type)) == 0)
+        {
+            continue;
+        }
+        if (!first)
+        {
+            Serial.print(", ");
+        }
+        Serial.print(VALIDATE_HINTS[type]);
+        first = false;
+    }
+}
+
+/* Clear only the piece families whose band edges moved; a slot migrated from
+ * an older record has no per-piece detail, so any change clears all of it */
+static bool validate_clear_affected_pieces(uint8_t slot, uint8_t types, bool &clearedAll)
+{
+    bool changed = false;
+    bool unknown = false;
+    clearedAll   = false;
+
+    for (uint8_t type = 0; type < VALIDATE_TYPE_COUNT; ++type)
+    {
+        if ((types & static_cast<uint8_t>(1U << type)) == 0)
+        {
+            continue;
+        }
+        for (uint8_t piece = 0; piece < VALIDATE_PIECES; ++piece)
+        {
+            const uint8_t index = static_cast<uint8_t>(type * VALIDATE_PIECES + piece);
+            if (validate_slot_result[slot][index] == VALIDATE_RESULT_UNKNOWN)
+            {
+                unknown = true;
+            }
+        }
+    }
+
+    if (unknown)
+    {
+        clearedAll = true;
+        for (uint8_t index = 0; index < VALIDATE_COUNT; ++index)
+        {
+            if (validate_slot_result[slot][index] != VALIDATE_RESULT_UNKNOWN &&
+                validate_slot_result[slot][index] != static_cast<uint8_t>(ValidateResult::None))
+            {
+                changed = true;
+            }
+            if (slot == validate_slot)
+            {
+                validate_clear_piece(index);
+            }
+            else
+            {
+                validate_slot_result[slot][index] = static_cast<uint8_t>(ValidateResult::None);
+            }
+        }
+        return true;
+    }
+
+    for (uint8_t type = 0; type < VALIDATE_TYPE_COUNT; ++type)
+    {
+        if ((types & static_cast<uint8_t>(1U << type)) == 0)
+        {
+            continue;
+        }
+        for (uint8_t piece = 0; piece < VALIDATE_PIECES; ++piece)
+        {
+            const uint8_t index = static_cast<uint8_t>(type * VALIDATE_PIECES + piece);
+            if (validate_slot_result[slot][index] == static_cast<uint8_t>(ValidateResult::None))
+            {
+                continue;
+            }
+            changed = true;
+            if (slot == validate_slot)
+            {
+                validate_clear_piece(index);
+            }
+            else
+            {
+                validate_slot_result[slot][index] = static_cast<uint8_t>(ValidateResult::None);
+            }
+        }
+    }
+    return changed;
 }
 
 /* Load the record once, before a session exists in this power cycle. A record
@@ -280,7 +477,8 @@ static void validate_store_load()
     const uint8_t version = store_get_u8(2);
     if ((store_get_u8(0) != VALIDATE_STORE_MAGIC_A) ||
         (store_get_u8(1) != VALIDATE_STORE_MAGIC_B) ||
-        ((version != VALIDATE_STORE_VERSION_FIRST) && (version != VALIDATE_STORE_VERSION)) ||
+        ((version != VALIDATE_STORE_VERSION_FIRST) && (version != VALIDATE_STORE_VERSION_SECOND) &&
+         (version != VALIDATE_STORE_VERSION)) ||
         (store_get_u8(3) == 0))
     {
         return;
@@ -300,8 +498,10 @@ static void validate_store_load()
     }
     else
     {
-        if (store_checksum(VALIDATE_STORE_CHECKSUM_POS) !=
-            store_get_u16(VALIDATE_STORE_CHECKSUM_POS))
+        const uint16_t checksumPos = (version == VALIDATE_STORE_VERSION_SECOND) ?
+                                         VALIDATE_STORE_CHECKSUM_POS_SECOND :
+                                         VALIDATE_STORE_CHECKSUM_POS;
+        if (store_checksum(checksumPos) != store_get_u16(checksumPos))
         {
             Serial.println("   flash record checksum bad, ignored");
             return;
@@ -326,22 +526,114 @@ static void validate_store_load()
         return;
     }
 
-    /* A re-tune changes the row under the saved verdicts: resuming would mix
-     * results measured against two different tables, so the record only
-     * survives while the compiled row is the one it was written with */
-    for (uint8_t column = 0; column < GASPETTO_ADC_COLS; ++column)
+    validate_store_restore(version);
+    validate_return_valid = returnValid;
+    validate_return_slot  = returnSlot;
+
+    /* Compare every slot against the compiled table: an old threshold row
+     * only invalidates the families whose band edges moved, so the others
+     * keep their saved verdicts */
+    bool saveNeeded        = false;
+    bool currentCleared    = false;
+    bool currentWasDone    = false;
+    bool currentClearedAll = false;
+    bool currentNotice     = false;
+    uint8_t currentTypes   = 0;
+    for (uint8_t slotIndex = 0; slotIndex < GASPETTO_ADC_SLOTS; ++slotIndex)
     {
-        if (store_get_u16(static_cast<uint16_t>(VALIDATE_STORE_ROW_POS + column * 2)) !=
-            GASPETTO_ADC_SLOT_THRESHOLDS[slot][column])
+        const uint8_t types = validate_affected_types(slotIndex, validate_slot_row[slotIndex]);
+        if (types == 0)
         {
-            Serial.println("   flash record measured on another row, ignored");
-            return;
+            continue;
+        }
+        saveNeeded = true;
+        for (uint8_t column = 0; column < GASPETTO_ADC_COLS; ++column)
+        {
+            validate_slot_row[slotIndex][column] = GASPETTO_ADC_SLOT_THRESHOLDS[slotIndex][column];
+        }
+
+        bool clearedAll    = false;
+        const bool cleared = validate_clear_affected_pieces(slotIndex, types, clearedAll);
+        const bool wasDone = validate_slot_done[slotIndex];
+        if (cleared || wasDone)
+        {
+            validate_slot_done[slotIndex] = false;
+            validate_slot_ok[slotIndex]   = 0;
+            validate_slot_fail[slotIndex] = 0;
+            validate_slot_skip[slotIndex] = 0;
+        }
+        if (slotIndex == validate_slot)
+        {
+            currentCleared    = cleared;
+            currentWasDone    = wasDone;
+            currentClearedAll = clearedAll;
+            currentNotice     = true;
+            currentTypes      = types;
+            continue;
+        }
+        if (!cleared && !wasDone)
+        {
+            continue;
+        }
+        Serial.print("   slot ");
+        Serial.print(static_cast<int>(slotIndex) + 1);
+        Serial.print(" row changed: revalidate ");
+        validate_print_affected_types(types);
+        if (clearedAll)
+        {
+            Serial.println(" (no per-piece detail in the old record)");
+        }
+        else
+        {
+            Serial.println(", other pieces are kept");
         }
     }
 
-    validate_store_restore();
-    validate_return_valid = returnValid;
-    validate_return_slot  = returnSlot;
+    if (currentNotice)
+    {
+        Serial.print("   slot ");
+        Serial.print(static_cast<int>(validate_slot) + 1);
+        Serial.print(" row changed: revalidate ");
+        validate_print_affected_types(currentTypes);
+        if (currentClearedAll)
+        {
+            Serial.println(" (no per-piece detail in the old record)");
+        }
+        else if (currentCleared || currentWasDone)
+        {
+            Serial.println(", other pieces are kept");
+        }
+        else
+        {
+            Serial.println(" (affected pieces already pending)");
+        }
+    }
+
+    if (currentCleared || currentWasDone)
+    {
+        validate_return_valid      = false;
+        validate_return_slot       = 0;
+        const uint8_t firstPending = validate_first_pending();
+        if (firstPending < VALIDATE_COUNT)
+        {
+            if (validate_phase == ValidatePhase::Empty && !currentWasDone &&
+                firstPending == validate_index)
+            {
+                /* still waiting for the same first piece, no rewind needed */
+            }
+            else
+            {
+                validate_index = firstPending;
+                validate_update_next();
+                validate_phase = ValidatePhase::WaitPiece;
+            }
+        }
+    }
+
+    if (saveNeeded)
+    {
+        validate_store_save(true);
+    }
 }
 
 static void validate_store_save(bool sessionValid)
@@ -362,6 +654,7 @@ static void validate_store_save(bool sessionValid)
         return;
     }
 
+    validate_sync_current_results();
     store_reset();
 
     store_put_u8(0, VALIDATE_STORE_MAGIC_A);
@@ -403,6 +696,20 @@ static void validate_store_save(bool sessionValid)
         store_put_u8(base + 1, validate_slot_fail[slot]);
         store_put_u8(base + 2, validate_slot_skip[slot]);
         store_put_u8(base + 3, validate_slot_done[slot] ? 1 : 0);
+
+        const uint16_t rowBase = static_cast<uint16_t>(VALIDATE_STORE_SLOT_ROWS_POS +
+                                                       slot * VALIDATE_STORE_SLOT_ROW_SIZE);
+        for (uint8_t column = 0; column < GASPETTO_ADC_COLS; ++column)
+        {
+            store_put_u16(static_cast<uint16_t>(rowBase + column * 2),
+                          GASPETTO_ADC_SLOT_THRESHOLDS[slot][column]);
+        }
+        const uint16_t resultBase =
+            static_cast<uint16_t>(VALIDATE_STORE_SLOT_RESULTS_POS + slot * VALIDATE_COUNT);
+        for (uint8_t index = 0; index < VALIDATE_COUNT; ++index)
+        {
+            store_put_u8(resultBase + index, validate_slot_result[slot][index]);
+        }
     }
 
     store_put_u8(VALIDATE_STORE_RETURN_POS, validate_return_valid ? 1 : 0);
@@ -806,13 +1113,60 @@ static void validate_print_report()
     }
 }
 
-/* Clear the twenty piece slots of the current slot: used when a slot starts
- * or when the operator forgets the slot in progress */
-static void validate_reset_scratch()
+static uint8_t validate_first_pending()
 {
     for (uint8_t index = 0; index < VALIDATE_COUNT; ++index)
     {
-        validate_piece_result[index]         = ValidateResult::None;
+        if (validate_piece_result[index] == ValidateResult::None)
+        {
+            return index;
+        }
+    }
+    return VALIDATE_COUNT;
+}
+
+static uint8_t validate_next_pending_after(uint8_t index)
+{
+    for (uint8_t next = static_cast<uint8_t>(index + 1); next < VALIDATE_COUNT; ++next)
+    {
+        if (validate_piece_result[next] == ValidateResult::None)
+        {
+            return next;
+        }
+    }
+    return VALIDATE_COUNT;
+}
+
+static void validate_update_next()
+{
+    validate_next = validate_next_pending_after(validate_index);
+}
+
+static void validate_sync_current_results()
+{
+    if (validate_slot >= GASPETTO_ADC_SLOTS)
+    {
+        return;
+    }
+    for (uint8_t index = 0; index < VALIDATE_COUNT; ++index)
+    {
+        validate_slot_result[validate_slot][index] =
+            static_cast<uint8_t>(validate_piece_result[index]);
+    }
+}
+
+/* Load the saved verdicts of one slot into the working arrays. Detailed stats
+ * only exist for the slot that was in progress; preserved pieces from other
+ * slots keep their verdict but start with empty statistics */
+static void validate_load_slot_results(uint8_t slot)
+{
+    validate_slot = slot;
+    for (uint8_t index = 0; index < VALIDATE_COUNT; ++index)
+    {
+        const uint8_t saved                  = validate_slot_result[slot][index];
+        validate_piece_result[index]         = (saved == VALIDATE_RESULT_UNKNOWN) ?
+                                                   ValidateResult::None :
+                                                   static_cast<ValidateResult>(saved);
         validate_piece_min[index]            = 0;
         validate_piece_max[index]            = 0;
         validate_piece_samples[index]        = 0;
@@ -820,6 +1174,49 @@ static void validate_reset_scratch()
         validate_piece_read_fail[index]      = 0;
         validate_piece_first_bad[index]      = 0;
         validate_piece_first_bad_type[index] = 0;
+        validate_piece_touched[index]        = false;
+    }
+}
+
+static bool validate_slot_has_preserved_results(uint8_t slot)
+{
+    for (uint8_t index = 0; index < VALIDATE_COUNT; ++index)
+    {
+        const uint8_t result = validate_slot_result[slot][index];
+        if ((result != static_cast<uint8_t>(ValidateResult::None)) &&
+            (result != VALIDATE_RESULT_UNKNOWN))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Clear one piece slot of the current slot */
+static void validate_clear_piece(uint8_t index)
+{
+    validate_piece_result[index]         = ValidateResult::None;
+    validate_piece_min[index]            = 0;
+    validate_piece_max[index]            = 0;
+    validate_piece_samples[index]        = 0;
+    validate_piece_bad[index]            = 0;
+    validate_piece_read_fail[index]      = 0;
+    validate_piece_first_bad[index]      = 0;
+    validate_piece_first_bad_type[index] = 0;
+    validate_piece_touched[index]        = false;
+    if (validate_slot < GASPETTO_ADC_SLOTS)
+    {
+        validate_slot_result[validate_slot][index] = static_cast<uint8_t>(ValidateResult::None);
+    }
+}
+
+/* Clear the twenty piece slots of the current slot: used when a slot starts
+ * or when the operator forgets the slot in progress */
+static void validate_reset_scratch()
+{
+    for (uint8_t index = 0; index < VALIDATE_COUNT; ++index)
+    {
+        validate_clear_piece(index);
     }
 }
 
@@ -849,6 +1246,10 @@ static void validate_clear_campaign()
         validate_slot_fail[slot] = 0;
         validate_slot_skip[slot] = 0;
         validate_slot_done[slot] = false;
+        for (uint8_t index = 0; index < VALIDATE_COUNT; ++index)
+        {
+            validate_slot_result[slot][index] = static_cast<uint8_t>(ValidateResult::None);
+        }
     }
     validate_return_valid = false;
     validate_return_slot  = 0;
@@ -877,10 +1278,17 @@ static void validate_start_slot()
         ++validate_slot;
     }
 
-    validate_index = 0;
-    validate_next  = 1;
-    validate_reset_scratch();
+    validate_load_slot_results(validate_slot);
     validate_reset_empty();
+    validate_back_index = -1;
+
+    validate_index = validate_first_pending();
+    if (validate_index >= VALIDATE_COUNT)
+    {
+        validate_finish_slot();
+        return;
+    }
+    validate_update_next();
 
     validate_phase = ValidatePhase::Empty;
     validate_led_set(ValidateLed::Waiting);
@@ -963,6 +1371,7 @@ static void validate_finish_slot()
         }
     }
 
+    validate_sync_current_results();
     validate_slot_ok[validate_slot]   = ok;
     validate_slot_fail[validate_slot] = fail;
     validate_slot_skip[validate_slot] = skip;
@@ -1044,15 +1453,24 @@ static void validate_finish_slot()
 
 static void validate_advance()
 {
-    if (validate_next >= VALIDATE_COUNT)
+    if (validate_back_index >= 0)
+    {
+        validate_index      = static_cast<uint8_t>(validate_back_index);
+        validate_back_index = -1;
+        validate_update_next();
+        validate_enter_wait();
+        return;
+    }
+
+    const uint8_t next = validate_next_pending_after(validate_index);
+    if (next >= VALIDATE_COUNT)
     {
         validate_finish_slot();
         return;
     }
 
-    validate_index                        = validate_next;
-    validate_next                         = static_cast<uint8_t>(validate_index + 1);
-    validate_piece_result[validate_index] = ValidateResult::None;
+    validate_index = next;
+    validate_update_next();
     validate_enter_wait();
 }
 
@@ -1146,6 +1564,9 @@ static void validate_finalize_piece()
     {
         validate_piece_result[validate_index] = ValidateResult::Ok;
     }
+    validate_piece_touched[validate_index] = true;
+    validate_slot_result[validate_slot][validate_index] =
+        static_cast<uint8_t>(validate_piece_result[validate_index]);
 
     Serial.print("   ");
     Serial.print(VALIDATE_HINTS[type]);
@@ -1183,7 +1604,7 @@ static void validate_finalize_piece()
     }
     Serial.println();
 
-    validate_next  = static_cast<uint8_t>(validate_index + 1);
+    validate_update_next();
     validate_phase = ValidatePhase::Verdict;
     validate_led_set(validate_piece_result[validate_index] == ValidateResult::Ok ?
                          ValidateLed::Good :
@@ -1329,11 +1750,20 @@ void validate_begin(uint8_t slot)
     validate_next    = 1;
 
     /* V is an entry point into the campaign, not a reset: the other slots
-     * keep their results and only the chosen slot is measured again. F all
-     * is the way to start from scratch */
-    validate_slot_ok[slot]   = 0;
-    validate_slot_fail[slot] = 0;
-    validate_slot_skip[slot] = 0;
+     * keep their results. A slot only keeps preserved piece verdicts when it
+     * was left partially valid by a threshold change; a finished slot chosen
+     * again is redone from scratch unless F forgot it first */
+    const bool preserve = !validate_slot_done[slot] && validate_slot_has_preserved_results(slot);
+    if (!preserve)
+    {
+        validate_slot_ok[slot]   = 0;
+        validate_slot_fail[slot] = 0;
+        validate_slot_skip[slot] = 0;
+        for (uint8_t index = 0; index < VALIDATE_COUNT; ++index)
+        {
+            validate_slot_result[slot][index] = static_cast<uint8_t>(ValidateResult::None);
+        }
+    }
     validate_slot_done[slot] = false;
     validate_return_valid    = false;
     validate_return_slot     = 0;
@@ -1470,9 +1900,17 @@ static void validate_jump_to(uint8_t slot)
         }
     }
 
-    validate_slot_ok[slot]   = 0;
-    validate_slot_fail[slot] = 0;
-    validate_slot_skip[slot] = 0;
+    const bool preserve = !validate_slot_done[slot] && validate_slot_has_preserved_results(slot);
+    if (!preserve)
+    {
+        validate_slot_ok[slot]   = 0;
+        validate_slot_fail[slot] = 0;
+        validate_slot_skip[slot] = 0;
+        for (uint8_t index = 0; index < VALIDATE_COUNT; ++index)
+        {
+            validate_slot_result[slot][index] = static_cast<uint8_t>(ValidateResult::None);
+        }
+    }
     validate_slot_done[slot] = false;
     validate_slot            = slot;
     validate_start_slot();
@@ -1551,6 +1989,10 @@ void validate_forget_prompt()
     validate_slot_fail[slot] = 0;
     validate_slot_skip[slot] = 0;
     validate_slot_done[slot] = false;
+    for (uint8_t index = 0; index < VALIDATE_COUNT; ++index)
+    {
+        validate_slot_result[slot][index] = static_cast<uint8_t>(ValidateResult::None);
+    }
 
     Serial.print("   slot ");
     Serial.print(static_cast<int>(slot) + 1);
@@ -1638,7 +2080,10 @@ void validate_resume()
         /* The sweep was cut short: the piece must be measured again over the
          * whole move, so restart it from the stable pose */
         validate_piece_result[validate_index] = ValidateResult::None;
-        validate_next                         = static_cast<uint8_t>(validate_index + 1);
+        validate_slot_result[validate_slot][validate_index] =
+            static_cast<uint8_t>(ValidateResult::None);
+        validate_piece_touched[validate_index] = false;
+        validate_update_next();
         validate_enter_wait();
         return;
     case ValidatePhase::Verdict:
@@ -1707,7 +2152,10 @@ void validate_key(char key)
             return;
         }
         validate_piece_result[validate_index] = ValidateResult::Skip;
-        validate_next                         = static_cast<uint8_t>(validate_index + 1);
+        validate_slot_result[validate_slot][validate_index] =
+            static_cast<uint8_t>(ValidateResult::Skip);
+        validate_piece_touched[validate_index] = true;
+        validate_update_next();
         validate_enter_remove();
         Serial.print("   skipped ");
         validate_print_resume_point();
@@ -1727,6 +2175,9 @@ void validate_key(char key)
             if (validate_piece_result[index] == ValidateResult::None)
             {
                 validate_piece_result[index] = ValidateResult::Skip;
+                validate_slot_result[validate_slot][index] =
+                    static_cast<uint8_t>(ValidateResult::Skip);
+                validate_piece_touched[index] = true;
             }
         }
         validate_next = VALIDATE_COUNT;
@@ -1744,7 +2195,10 @@ void validate_key(char key)
             return;
         }
         validate_piece_result[validate_index] = ValidateResult::None;
-        validate_next                         = static_cast<uint8_t>(validate_index + 1);
+        validate_slot_result[validate_slot][validate_index] =
+            static_cast<uint8_t>(ValidateResult::None);
+        validate_piece_touched[validate_index] = false;
+        validate_update_next();
         Serial.println("   redo the current piece");
         validate_enter_wait();
         return;
@@ -1757,14 +2211,23 @@ void validate_key(char key)
             Serial.println("   no previous piece in this slot");
             return;
         }
-        if (validate_index == 0)
+        uint8_t previous = VALIDATE_COUNT;
+        for (uint8_t index = validate_index; index > 0; --index)
+        {
+            const uint8_t candidate = static_cast<uint8_t>(index - 1);
+            if (validate_piece_touched[candidate])
+            {
+                previous = candidate;
+                break;
+            }
+        }
+        if (previous >= VALIDATE_COUNT)
         {
             Serial.println("   first piece of the slot");
             return;
         }
-        const uint8_t previous          = static_cast<uint8_t>(validate_index - 1);
-        validate_piece_result[previous] = ValidateResult::None;
-        validate_next                   = previous;
+        validate_clear_piece(previous);
+        validate_back_index = static_cast<int8_t>(previous);
         validate_enter_remove();
         Serial.print("   back to ");
         Serial.print(VALIDATE_HINTS[previous / VALIDATE_PIECES]);

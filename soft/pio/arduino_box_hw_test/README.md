@@ -379,6 +379,87 @@ path without a scanned board and is harmless whatever the car is doing.
 - **Radio**: NRF24L01 as in production
 - **Board LED** (PC13): heartbeat while idle
 
+## Flash Storage
+
+The board has no EEPROM. Persistent state lives in two dedicated STM32F411 flash sectors, read and written through the raw backend in `src/store.cpp`. `platformio.ini` caps the application at `262144` bytes (`0x40000`), so normal uploads stay below `0x08040000` and never overlap either record. Both records share the 1024-byte RAM buffer `store_buffer` (`STORE_BUFFER_SIZE`); each save erases its whole 128 KB sector and rewrites the record, so saves are throttled to avoid long stalls.
+
+| Record | Sector | Address | Sizes | Magic |
+|--------|--------|---------|-------|-------|
+| Tune in progress | sector 6 | `0x08040000` | 362 bytes (v1) | `TU` (`0x54 0x55`) |
+| Validation campaign | sector 7 | `0x0807E000` | 380 (v1), 382 (v2), 942 bytes (v3) | `VR` (`0x56 0x52`) |
+
+All multi-byte fields are little-endian. A record is valid only when its magic, version, session flag and checksum match, and when its position and phase fields are in range. The checksum is a wrapping 16-bit sum of every byte before the checksum field itself.
+
+### Tune record — version 1
+
+The tune walk keeps one record in sector 6, separate from validation so one erase can never touch the other. The header is 20 bytes:
+
+| Offset | Size | Field |
+|-------:|-----:|-------|
+| 0 | 1 | Magic `'T'` (`0x54`) |
+| 1 | 1 | Magic `'U'` (`0x55`) |
+| 2 | 1 | Version (`1`) |
+| 3 | 1 | Session valid (`1`) |
+| 4 | 1 | Current slot (`0..19`) |
+| 5 | 1 | Current piece (`0..19`) |
+| 6 | 1 | Position (`0..4`: centre, then four corners) |
+| 7 | 1 | Phase (`0` empty, `1` piece) |
+| 8 | 1 | Partial redo flag |
+| 9 | 1 | Redo start piece |
+| 10 | 1 | Redo end piece |
+| 11 | 1 | Reserved (`0xFF` after erase) |
+| 12 | 2 | Empty min (`u16`) |
+| 14 | 2 | Empty max (`u16`) |
+| 16 | 2 | Empty mean (`u16`) |
+| 18 | 2 | Empty samples (`u16`) |
+
+At offset 20 there are 20 piece entries of 17 bytes each, ending at 360: one `valid` byte, then `min`, `max`, `mean` and five position values as signed 16-bit values (`1 + 2 + 2 + 2 + 5 × 2 = 17`). The checksum is at offset 360..361, so the record is 362 bytes. A completed tune erases the sector instead of writing a done record. A bad magic, version, checksum or out-of-range field makes the loader ignore the record and start fresh.
+
+### Validation record — common layout
+
+The validation record starts at `0x0807E000` in sector 7. The first blocks did not move between versions:
+
+| Offset | Size | Field |
+|-------:|-----:|-------|
+| 0 | 1 | Magic `'V'` (`0x56`) |
+| 1 | 1 | Magic `'R'` (`0x52`) |
+| 2 | 1 | Version (`1`, `2` or `3`) |
+| 3 | 1 | Session valid (`1`) |
+| 4 | 1 | Current slot (`0..19`) |
+| 5 | 1 | Current piece (`0..19`) |
+| 6 | 1 | Next piece (`1..20`) |
+| 7 | 1 | Phase (`0` empty, `1` wait piece, `2` settle, `3` sweep, `4` verdict, `5` wait remove, `6` slot done) |
+| 8 | 2 | Empty mean (`u16`) |
+| 10 | 8 | Current slot threshold row: four `u16` columns |
+| 18 | 280 | Current slot piece detail: 20 entries × 14 bytes |
+| 298 | 80 | Slot summary: 20 slots × 4 bytes (`ok`, `fail`, `skip`, `done`) |
+| 378 | 1 | Jump detour return valid (version 2 and 3) |
+| 379 | 1 | Jump detour return slot (version 2 and 3) |
+
+Each current-piece detail entry is 14 bytes: `result` (`u8`: `0` none, `1` ok, `2` fail, `3` skip), `min` (`i16`), `max` (`i16`), `samples` (`u16`), `bad` (`u16`), `read_fail` (`u16`), `first_bad` (`i16`), `first_bad_type` (`u8`). The detailed stats are only stored for the current slot; that is enough to resume the walk exactly where it stopped.
+
+### Validation record versions
+
+| Version | Checksum | Total | Added compared with the previous version |
+|---------|----------|-------|-----------------------------------------|
+| 1 | 378..379 | 380 bytes | First format: current slot row and piece detail, per-slot summaries |
+| 2 | 380..381 | 382 bytes | Jump detour return point at 378..379; checksum moved to 380..381 |
+| 3 | 940..941 | 942 bytes | Per-slot row snapshots and per-slot piece verdicts for all 20 slots |
+
+Version 3 appends two blocks after the version 2 layout:
+
+| Offset | Size | Field |
+|-------:|-----:|-------|
+| 380 | 160 | Per-slot threshold rows: 20 slots × 4 `u16` columns, the compiled row snapshot when the record was saved |
+| 540 | 400 | Per-slot piece verdicts: 20 slots × 20 result bytes |
+| 940 | 2 | Checksum (`u16`) |
+
+In a version 3 record, the per-slot piece block carries the result code for every piece of every slot, including slots already finished. `0xFF` in that block marks an unknown legacy verdict: version 1 and 2 records only had per-piece detail for the current slot, so when they are read or upgraded, finished slots from those records have no per-piece identity and are marked unknown until revalidated. The loader still accepts versions 1 and 2; the next save writes version 3.
+
+When version 3 is loaded, every slot's stored threshold row is compared with the current compiled table. A changed boundary invalidates only the piece families whose band edges moved: `col0` affects green and yellow, `col1` affects yellow, `col2` affects red, and `col3` affects red and blue. The unaffected verdicts stay in the record, the affected pieces are cleared, the slot becomes incomplete again if needed, and the next walk resumes at the first affected piece instead of restarting the whole slot. If an affected family belongs to a legacy slot with unknown verdicts (`0xFF`), the whole slot is cleared because its piece-level detail is not available. Without a row change, the saved verdicts and slot summaries are restored as they are.
+
+A save flushes every four verdicts, and immediately on pause (`q`), slot completion, row-change reconciliation and explicit user actions, so a reset loses at most three verdicts. Clearing the whole campaign or forgetting all validation erases sector 7; the tune record in sector 6 is untouched.
+
 ## Building and Flashing
 
 ```bash
