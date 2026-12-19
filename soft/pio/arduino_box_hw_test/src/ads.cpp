@@ -103,15 +103,6 @@ CalibrationStats calibration_stats[CALIBRATION_SLOT_COUNT] = {};
 static bool last_probe_state[ADS_COUNT + 1] = {};
 static bool probe_state_valid               = false;
 
-void ads_reset_calibration_stats()
-{
-    for (uint8_t i = 0; i < CALIBRATION_SLOT_COUNT; ++i)
-    {
-        calibration_stats[i] = CalibrationStats{};
-    }
-    calibration_scan_counter = 0;
-}
-
 /* Quiet variant of the probe used by the verbose one: same device list,
  * no printing, plus the nRF24 chip state as the last entry */
 void ads_report_probe_changes()

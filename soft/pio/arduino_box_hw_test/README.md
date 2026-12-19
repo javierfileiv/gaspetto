@@ -4,39 +4,42 @@ Hardware validation and piece calibration firmware for the Gaspetto GBox program
 
 ## Purpose
 
-The GBox programming board reads 20 piece slots through five ADS1115 ADCs and drives three APA106 status LEDs (dedicated FastLED APA106 controller on PB8). This firmware runs two runtime test modes over the same build:
+The GBox programming board reads 20 piece slots through five ADS1115 ADCs and drives three APA106 status LEDs (dedicated FastLED APA106 controller on PB8). This firmware runs a single shell over the same build, and each application is launched directly by its key:
 
-1. **Health mode** — power rails, five ADS1115 probes and the NRF24 radio are exercised on demand (`s`), then each probe change is reported as it happens; the APA106 animations run from the LED menu instead
-2. **Calibration mode** — a capture of how the positive hall sensor reads each actual piece, used to derive the per-slot threshold table
+- **Health cycle** (`h`) — power rails, five ADS1115 probes and the NRF24 radio are exercised; each probe change is reported as it happens, and the APA106 animations run from the LED menu instead
+- **Calibration** (`s`, `m`, `f`, `T`, `V`) — captures how the positive hall sensor reads each actual piece, used to derive and validate the per-slot threshold table
 
 The production and test firmware must agree on thresholds, so both read the same header `soft/emu-pc/targets/gbox/include/piece_thresholds.h` (symlinked into this project's `include/`). Both tables live in that header: production `GBox.cpp` still decodes with the legacy global defines, while this firmware decodes with the per-slot rows. Porting production to the per-slot scan and dropping the legacy defines is a planned separate step.
 
-## Runtime Modes
+## Runtime Applications
 
-- **Health** (default at boot) — idles until a key asks for a test (`s` runs the cycle); the board LED heartbeat runs while quiet, and each cycle reports probe/radio changes against the previous one
-- **Calibration** — keeps the 5V LED rail off, raises the 3V3 sensor rail for each reading rather than holding it on, and allows piece labeling
+There is no mode to select: the board boots into the `hw-test>` prompt, idles with the board LED heartbeat, and each key starts its application directly. The 5V LED rail stays off except while an application raises it on purpose, and every 3V3 sensor reading raises the sensor rail for its own duration rather than holding it on.
 
 ## USB Commands
 
 | Key | Action |
 |-----|--------|
-| `h` | Health mode |
-| `c` | Calibration mode |
-| `s` | Run the active mode test once |
-| `?` | Print the active mode and rail states |
-| `m` | Continuous readout of a slot with a live decoded piece (`<slot>m`, the number is required) |
-| `x` | Frozen monitor: waits without sampling, SPACE opens one clean 3 s measurement (`<slot>x`, the number is required) |
-| `j` | Start or resume jig mode: piece census then slot gains, no keypress during the walk (calibration only) |
-| `k` | Forget one slot's jig captures so the plan asks for it again: `<slot>k` (calibration only) |
+| `h` | Run the health cycle: rails, ADS1115 probes and radio, then report probe changes |
+| `s` | Run the piece threshold scan with the compiled per-slot rows |
+| `?` | Print the application key list |
+| `m` | Ask for a slot, then run the continuous monitor with a live decoded piece |
+| `f` | Ask for a slot, then run the frozen monitor: SPACE opens one clean 3 s measurement |
+| `T` | Ask for a slot, then run the empirical tune walk (offers a paused flash session back) |
+| `V` | Ask for a slot, then run the validation walk (offers a paused flash session back) |
+| `i` | Print the stored validation summary without resuming it |
+| `F` | Forget one validation slot or the whole campaign |
+| `j` | Jump the validation campaign to another slot |
 | `l` | LED test menu: 1 walk, 2-4 channels on LED 0-2, 5-9 animations, 0 all, `q` quits (5V rail is switched for the menu) |
 | `p` | Scan the 20 slots, build the production payload and send it to the car; the LEDs show the verdict (green ACK, amber empty, red refused, RF error no answer) |
 | `e` | Listen to `_box_`: prints the car's telemetry and log fragments until a key stops it |
 | `t` | Radio menu: `1` probes the chip over SPI, `2` prints the addresses and config, `3` sends a one command test program, `q` quits |
+| `r` | Ping the car and print its build and round trip |
 | `d` or `D` | Jump to the STM32 DFU bootloader; the PC link tool's `dfu` line starts with this `d` |
-| `reset` | Type the five letters in a row to reboot the MCU |
+| `R` | Reset the MCU |
+| `v` | Print the firmware build and wire protocol version |
 | `b` | Deep sleep (STOP): the chip sleeps until the wake button (PB9) is pressed; the USB port drops and comes back after the wake |
 
-Serial is USB CDC at 115200 baud. `delay` calls are time-sliced so typed keys always get through.
+Serial is USB CDC at 115200 baud. The shell waits are time-sliced so typed keys get through; the health cycle has two plain 3 s waits so no other application starts while it holds the 5 V rail.
 
 Typed keys are echoed back so you always see what the board received: `[SP]` marks SPACE, and a new line starts when the board consumes the Enter. The monitor stop echoes its stop key and annotates the burst tail it drains as `[dropped N]`.
 
@@ -76,7 +79,7 @@ The readouts are grouped by four — one header per group reminds which ADS modu
 
 - **Clamp check**: a max pinned near the top of the scale (~26400 on the 3V3 rail) means the 49E hall output is saturated — the piece is too strong or too close, not "reading high". Fix the physics (more air gap, glue spacer under the magnet), not the code
 - **Variance check**: span across a settled reading set shows the class spread; keep it well below the distance to the next class's range when pasting thresholds
-- Readouts sit inside the calibration mode: any typed key stops the monitor before it can consume a command
+- Any typed key stops the monitor before it can consume a command
 - **Stop drains the burst**: the key that stops the monitor also drops the rest of the serial burst typed while it ran, so a command typed mid-monitor must be retyped once the monitor has unwound
 - **Self-recovery**: a failed read re-inits the module (I2C1 bus restart + begin, I2C3 bit-bang re-init) and retries the read once — the `[RECOVERED]`/`[WARN]` line tells which bus healed
 
@@ -107,7 +110,7 @@ swallowed (one key, one measure).
 
 Full campaign recipe, in order:
 
-1. Flash the firmware, open the serial monitor, press `c` — calibration mode enables capture, and every reading raises the 3V3 sensor rail for its own duration
+1. Flash the firmware and open the serial monitor; the shell is ready at the `hw-test>` prompt, and every reading raises the 3V3 sensor rail for its own duration
 2. Run the jig walk (next section): `j`, then follow the prompts until the firmware prints the analysis, the verification sheet and the generated rows
 3. Paste the generated rows over the `BEGIN/END GENERATED PER-SLOT ROWS` block of `soft/emu-pc/targets/gbox/include/piece_thresholds.h`, rebuild and flash
 4. Verify: `s` runs the scan pass — every calibrated slot must decode its placed piece; watch real re-seating variance with `<slot>m` before trusting a boundary
@@ -127,7 +130,10 @@ asks for it again — ten seconds instead of a campaign.
 
 ## Jig Mode (Piece Census and Slot Gains)
 
-The measured bench path for a full table regeneration. Enter it in calibration mode with `j`. It replaces the game's slot-major walk with a type-major one: one piece stays in the operator's hand for a whole pass, and **no keypress is needed during the walk** — the reading says when a piece is in and when it has settled.
+The measured bench path for a full table regeneration. It replaces the
+game's slot-major walk with a type-major one: one piece stays in the
+operator's hand for a whole pass, and **no keypress is needed during the
+walk** — the reading says when a piece is in and when it has settled.
 
 ### Two Quantities, Not One
 
@@ -283,8 +289,7 @@ returning **true** means the car's radio answered the auto-ack — that is the
 delivery proof.
 
 ```text
-c                    # calibration mode (each read raises the 3V3 sensor rail)
-p                    # scan + build + transmit
+p                    # scan + build + transmit (each read raises the 3V3 sensor rail)
 --- SEND PIECES: scan -> build -> radio ---
    slot 1: raw=14896  FORWARD
    slot 2: raw=13472  EMPTY
@@ -404,14 +409,14 @@ APA106 init: 3 pixel(s) on PB8, first frame sent (all dark)
    waiting for a key ('?' for help)
 ```
 
-Then on `s` (the LED menu and animations can run in between with `l`):
+Then on `h` (the LED menu and animations can run in between with `l`):
 
 ```
-[health] cycle start ('c' = calibration, '?' = status)
+[health] cycle start
 -> TURNING ON 5V_SWITCHED (LED Cache)...
 ...
 --- ADS1115 TEST DONE ---
-Cycle complete. 's' reruns the test.
+Cycle complete. 'h' reruns the test.
 ```
 
-After the health cycle, the firmware idles silently and only wakes to report probe changes or USB keys — `'s'` re-runs the test at will, `'l'` opens the LED test menu, whose `0` runs the power-on/power-off animations the health cycle used to play.
+After the health cycle, the firmware idles silently and only wakes to report probe changes or USB keys — `'h'` re-runs the test at will, `'l'` opens the LED test menu, whose `0` runs the power-on/power-off animations the health cycle used to play.

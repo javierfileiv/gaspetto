@@ -629,9 +629,9 @@ static void tune_led_set(TuneLed state)
     Serial.print("   led ");
     Serial.println(tune_led_name(state));
 
-    /* Calibration rests with the 5V LED rail off, and an APA106 ignores every
+    /* The shell rests with the 5V LED rail off, and an APA106 ignores every
      * frame while unpowered: raise it once for the session, after the settle
-     * time the strip needs, and drop it again when the mode goes dark */
+     * time the strip needs, and drop it again when the session goes dark */
     if (state == TuneLed::Off)
     {
         led_strip_fill(0, 0, 0);

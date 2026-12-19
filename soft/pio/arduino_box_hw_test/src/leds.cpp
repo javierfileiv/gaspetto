@@ -231,8 +231,8 @@ static void leds_print_test_menu()
 }
 
 /* The menu runs its tests on demand, so the 5V LED rail must be up no
- * matter which mode opened it (calibration keeps that rail off, and a
- * health cycle may have ended with it off) */
+ * matter which application opened it (the shell idles with that rail off,
+ * and a health cycle ends with it off) */
 void leds_start_test_menu()
 {
     Serial.println("--- LED TEST MENU ---");
@@ -243,9 +243,9 @@ void leds_start_test_menu()
     leds_print_test_menu();
 }
 
-/* Closing gives the board back with the rail off: that is the rest state
- * of both modes (calibration requires it, a health cycle ends with it),
- * and the next 's' powers it again */
+/* Closing gives the board back with the rail off: that is the shell rest
+ * state (a health cycle ends with it off too), and the next menu entry
+ * powers it again */
 static void leds_stop_test_menu()
 {
     leds_blackout();
@@ -256,8 +256,8 @@ static void leds_stop_test_menu()
 
 void leds_run_test_key(char key)
 {
-    /* Re-arm the rail before every test: a health cycle finishing under
-     * the menu would otherwise leave the tests lighting nothing */
+    /* Re-arm the rail before every test: any other path dropping the rail
+     * would otherwise leave the tests lighting nothing */
     digitalWrite(PIN_MOSFET_5V_LEDS, LOW);
 
     switch (key)

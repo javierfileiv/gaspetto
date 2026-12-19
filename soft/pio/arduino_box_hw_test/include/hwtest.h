@@ -44,15 +44,6 @@ struct CalibrationStats
     int16_t maxRaw;
 };
 
-/* Runtime test modes, switched over the USB CDC port. Health runs the
- * connectivity cycle each pass; Calibration watches piece ADC values, with
- * the sensor rail raised per reading rather than held on for the session */
-enum class TestMode : uint8_t
-{
-    Health,
-    Calibration,
-};
-
 struct AdsTestEntry
 {
     bool useBitBang; /* true = use bit-banging, false = use TwoWire */
@@ -159,16 +150,15 @@ void scan_run_piece_calibration();
  * INVALID. Used by the "p" send test to read the board it transmits */
 bool scan_zone(uint8_t firstSlot, uint8_t endSlot, BoxBoardPieces &board, bool &sawLoopCall);
 
-/* Mode state, defined by main.cpp and read by nearly every module */
-extern TestMode test_mode;
-extern bool calibration_rails_on;
+/* Shell and rail state, defined by main.cpp and read by nearly every module */
+extern bool sensor_rail_on;
 extern bool led_menu_active;
 extern bool radio_menu_active;
 /* Set by setup() once the radio answered: the send test and the stream
  * report a dead radio rather than a silent car */
 extern bool radio_ok;
 
-/* health.cpp: the periodic cycle run by the "s" key */
+/* health.cpp: the connectivity cycle run by the "h" key */
 void health_run_cycle();
 
 /* power.cpp: deep sleep (STOP) test driven by the "b" shell key */
@@ -216,7 +206,6 @@ void radio_run_menu_key(char key);
 /* ========================================== */
 /* shell.cpp - usb key dispatch, echo and help */
 /* ========================================== */
-void shell_enter_mode(TestMode mode);
 void shell_print_usb_help();
 /* Prompt of the context that will consume the next key */
 void shell_print_prompt();
@@ -236,7 +225,6 @@ extern uint32_t calibration_scan_counter;
 
 void ads_probe_i2c_devices();
 void ads_report_probe_changes();
-void ads_reset_calibration_stats();
 void ads_update_calibration_stats(uint8_t slotIndex, int16_t raw);
 bool ads_is_i2c3_entry(const AdsTestEntry *entry);
 void ads_recover_i2c3_bus();

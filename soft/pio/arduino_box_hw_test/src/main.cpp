@@ -30,8 +30,7 @@ TwoWire &i2c1 = Wire;
 constexpr uint16_t CALIBRATION_SCAN_PERIOD_MS = 1000;
 
 #ifdef TEST_ADS1115
-TestMode test_mode        = TestMode::Health;
-bool calibration_rails_on = false;
+bool sensor_rail_on = false;
 #endif /* TEST_ADS1115 */
 
 /* ========================================== */
@@ -84,7 +83,7 @@ void setup()
     /* Turn ON 3V3_SWITCHED FIRST so ADS1115 modules are powered */
     Serial.println("\n4. Turning ON 3V3_SWITCHED to power ADS1115 modules...");
     digitalWrite(PIN_MOSFET_3V3_SENSORS, LOW); /* Turn ON Q2 */
-    calibration_rails_on = true;               /* the lease must not drop it from here */
+    sensor_rail_on = true;                     /* the lease must not drop it from here */
     delay(RAIL_SETTLE_DELAY_MS);               /* Wait for modules to initialize */
     Serial.println("   [OK] 3V3_SWITCHED activated - ADS1115 modules should be powered");
 
@@ -95,10 +94,7 @@ void setup()
 
     Serial.println("   NOTE: ADS1115 will be tested each cycle when 3V3 rail is ON.");
 
-    Serial.println("   hw-test: runtime modes build");
     shell_print_usb_help();
-    Serial.print("   mode: ");
-    Serial.println(test_mode == TestMode::Calibration ? "calibration" : "health");
 
     /* Give both rails back before waiting for a key: the boot raised them
      * for the APA106 first frames and for an ADS probe that no longer runs
@@ -107,7 +103,7 @@ void setup()
      * first reading - the offset the pulse exists to avoid */
     digitalWrite(PIN_MOSFET_5V_LEDS, HIGH);
     digitalWrite(PIN_MOSFET_3V3_SENSORS, HIGH);
-    calibration_rails_on = false;
+    sensor_rail_on = false;
 
     shell_print_prompt();
 }
@@ -119,43 +115,23 @@ void loop()
 {
     shell_handle_usb_commands();
 
-    if (test_mode == TestMode::Calibration)
+    /* No rail re-arm here: ads_read_single_ended_mean raises the sensor rail
+     * for each reading and drops it again, so re-latching it would bring
+     * back the warm board this change exists to avoid */
+
+    if (validate_is_active())
     {
-        /* No rail re-arm here: ads_read_single_ended_mean raises the sensor rail
-         * for each reading and drops it again, so re-latching it would bring
-         * back the warm board this change exists to avoid */
+        /* Validation sweeps the real pieces against the compiled table;
+         * the session keeps its place in RAM and q pauses it */
+        validate_poll();
+        return;
+    }
 
-        if (validate_is_active())
-        {
-            /* Validation sweeps the real pieces against the compiled table;
-             * the session keeps its place in RAM and q pauses it */
-            validate_poll();
-            return;
-        }
-
-        if (tune_is_active())
-        {
-            /* Empirical tuning walks the real pieces and keeps the result in
-             * RAM; nothing else runs while a slot is being measured */
-            tune_poll();
-            return;
-        }
-
-        /* Quick double blink visual check on builtin LED. */
-        for (int i = 0; i < 2; i++)
-        {
-            digitalWrite(PIN_LED, LOW);
-            delay(100);
-            digitalWrite(PIN_LED, HIGH);
-            delay(100);
-        }
-
-        if (test_mode != TestMode::Calibration)
-        {
-            return; /* mode changed while waiting: skip the rest delay */
-        }
-
-        shell_delay_with_usb(CALIBRATION_SCAN_PERIOD_MS);
+    if (tune_is_active())
+    {
+        /* Empirical tuning walks the real pieces and keeps the result in
+         * RAM; nothing else runs while a slot is being measured */
+        tune_poll();
         return;
     }
 

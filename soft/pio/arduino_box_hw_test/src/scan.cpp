@@ -36,8 +36,7 @@ const char *scan_label_name(int index)
  * delta against it. The running min/max on the slot lines span the whole
  * session, so a pass with a piece and one without look like thousands of
  * counts of noise; pairing only the last two passes is what a re-seat or a
- * cover move actually shifts. ads_reset_calibration_stats() zeroes the counter on
- * a mode entry, which also drops this baseline */
+ * cover move actually shifts */
 static uint16_t scan_prev_mean[CALIBRATION_SLOT_COUNT];
 static bool scan_prev_valid[CALIBRATION_SLOT_COUNT];
 static bool scan_has_prev = false;
@@ -284,8 +283,8 @@ void scan_run_piece_calibration()
     uint16_t passMean[CALIBRATION_SLOT_COUNT] = {};
     bool passValid[CALIBRATION_SLOT_COUNT]    = {};
 
-    /* ads_reset_calibration_stats() zeroes the counter on a mode entry, so a zero
-     * here means a fresh session and the stored pass belongs to before it */
+    /* The scan counter starts at zero on boot, so a zero here means the first
+     * pass of this power cycle and there is no stored pass to compare against */
     if (calibration_scan_counter == 0)
     {
         for (uint8_t slotIndex = 0; slotIndex < CALIBRATION_SLOT_COUNT; ++slotIndex)

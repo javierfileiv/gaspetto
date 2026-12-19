@@ -14,13 +14,13 @@
  * needs no counter, the flag is the state */
 bool power_sensor_rail_acquire()
 {
-    if (calibration_rails_on)
+    if (sensor_rail_on)
     {
         return false;
     }
     digitalWrite(PIN_MOSFET_3V3_SENSORS, LOW);
     delay(RAIL_SETTLE_DELAY_MS);
-    calibration_rails_on = true;
+    sensor_rail_on = true;
     return true;
 }
 
@@ -31,7 +31,7 @@ void power_sensor_rail_release(bool acquired)
         return;
     }
     digitalWrite(PIN_MOSFET_3V3_SENSORS, HIGH);
-    calibration_rails_on = false;
+    sensor_rail_on = false;
 }
 #endif /* TEST_ADS1115 */
 
@@ -52,8 +52,8 @@ static void power_wake_button_isr()
  * LOW_POWER_MODE, with the clock restore that production still lacks
  * (its SystemClock_Config() is an empty placeholder on ARDUINO). Only
  * PB9 can bring the chip back: USB is dead while asleep. After the wake
- * the board returns to the rest state of the active mode and the shell
- * keeps running, so "b" can sleep again. */
+ * the board returns to the shell and the shell keeps running, so "b" can
+ * sleep again. */
 void power_run_deep_sleep_test()
 {
     uint32_t sleepEntryMs                 = 0;
@@ -71,7 +71,7 @@ void power_run_deep_sleep_test()
     digitalWrite(PIN_MOSFET_3V3_SENSORS, HIGH);
     /* Drop the latch too: the wake handler restores the rail from it, and
      * after a sleep the readings must start from a cold board again */
-    calibration_rails_on = false;
+    sensor_rail_on = false;
 
     pinMode(PIN_WAKE_BUTTON, INPUT_PULLUP);
     wake_button_fired = false;
@@ -213,7 +213,7 @@ void power_run_deep_sleep_test()
     }
 
     /* Hand the board back with both rails down. Every reading takes its own
-     * rail now, so the mode has no rest state to restore: leaving one up
+     * rail now, so the shell has no rest state to restore: leaving one up
      * would only warm the board before the next measurement */
     digitalWrite(PIN_MOSFET_5V_LEDS, HIGH);
     digitalWrite(PIN_MOSFET_3V3_SENSORS, HIGH);

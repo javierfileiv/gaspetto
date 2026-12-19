@@ -140,10 +140,10 @@ void health_run_cycle()
         delay(100);
     }
 
-    Serial.println("[health] cycle start ('c' = calibration, '?' = status)");
+    Serial.println("[health] cycle start");
 
-    /* The stream and send tests tell the operator to re-probe with 's' in
-     * health mode, so this cycle is where the radio is brought up again */
+    /* The stream and send tests tell the operator to re-probe with 'h', so
+     * this cycle is where the radio is brought up again */
     Serial.println("-> RE-PROBING THE RADIO...");
     radio_begin();
 
@@ -178,19 +178,11 @@ void health_run_cycle()
         digitalWrite(PIN_LED, HIGH);
         delay(100);
     }
-    shell_delay_with_usb(DELAY);
-
-    if (test_mode != TestMode::Health)
-    {
-        /* Mode changed while waiting: leave the rails exactly as the new
-         * mode set them. The sensor rail needs no care here - it went down
-         * right after the probes - so only the LED rail is at stake */
-        return;
-    }
+    delay(DELAY);
 
     Serial.println("-> TURNING OFF 5V_SWITCHED...");
     digitalWrite(PIN_MOSFET_5V_LEDS, HIGH); /* Turn OFF Q1 */
 
-    Serial.println("Cycle complete. 's' reruns the test.");
-    shell_delay_with_usb(DELAY);
+    Serial.println("Cycle complete. 'h' reruns the test.");
+    delay(DELAY);
 }
