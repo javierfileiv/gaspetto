@@ -25,13 +25,9 @@ constexpr uint32_t kTelemetryPeriodMs = 500;
 constexpr uint32_t kMovementDurationMs = 3000;
 constexpr uint8_t kProgramCapacity = BOX_MAX_EXECUTED_COMMANDS;
 
-/* After an accepted image the car resets and logs on _box_: keep the box mode
- * for the window the PC keeps the port open, then give the mode back */
-constexpr uint32_t kPostOtaModeDelayMs = 15000;
-
 RF24 radio(NRF24_CE, NRF24_CSN);
 
-uint8_t gMode = kModeCar;
+uint8_t gMode = kModeBox;
 
 /* Car emulation plays a received program command by command and sends the
  * same end notice the real car sends: without it the box's yellow breath
@@ -49,9 +45,6 @@ bool gNoPingAnswer = false;
 bool gNoAck = false;
 bool gNoChatter = false;
 
-/* Mode to give back after the post-OTA log window, 0 when none is pending */
-uint8_t gPendingMode = 0;
-uint32_t gPendingModeAt = 0;
 uint32_t gLastTelemetryMs = 0;
 uint16_t gTelemetryTick = 0;
 
@@ -81,7 +74,6 @@ void sendCarLog();
 void sendDfuRequest();
 void sendIrqTest();
 void drainRadio();
-void otaService();
 void drainLogFragment(uint8_t pipe, const uint8_t *payload);
 void displayTelemetry(const TelemetryPacket &t);
 void displayCommandPacket(const CommandPacket &pkt);
@@ -130,7 +122,7 @@ void setup()
      * of the console */
     Log::markNrf24Ready();
 
-    setMode(kModeCar);
+    setMode(kModeBox); /* OTA mode: silent box/listener until a key asks otherwise */
 
     /* printDetails() and printPrettyDetails() format through printf, which
      * needs printf_begin() and a stdout binding this tool never sets: their
@@ -165,7 +157,6 @@ static void printAddress(const uint8_t *addr)
 void setMode(uint8_t mode)
 {
     gMode = mode;
-    gPendingMode = 0;
 
     /* The program queue belongs to car emulation: leaving the mode drops it,
      * or a stale end notice would arrive after the operator moved on */
@@ -458,8 +449,10 @@ void respondVersion()
 }
 
 /* NrfLink-specific: the tool has modes, the box does not. The relay itself is
- * shared; this only picks the box mode for the transfer and gives the
- * operator's mode back afterwards */
+ * shared; this only picks the box mode for the transfer. After an accepted
+ * image it stays there, silent except for car logs on _box_, so the real car
+ * can run without a virtual car answering pings beside it. A failed transfer
+ * still gives the operator's mode back */
 void runOtaStream()
 {
     const uint8_t entryMode = gMode;
@@ -470,14 +463,7 @@ void runOtaStream()
 
     const bool carRestarts = ota_run_stream(radio, drainLogFragment, nullptr);
 
-    if (entryMode == kModeBox) {
-        return;
-    }
-
-    if (carRestarts) {
-        gPendingMode = entryMode;
-        gPendingModeAt = millis();
-    } else {
+    if (!carRestarts && (entryMode != kModeBox)) {
         setMode(entryMode);
     }
 }
@@ -495,22 +481,6 @@ void runOtaSelfTest()
     if (entryMode != kModeBox) {
         setMode(entryMode);
     }
-}
-
-/* Called from the loop: once the window that reads the car's boot lines is
- * over, put the tool back in the mode the operator had */
-void otaService()
-{
-    if (gPendingMode == 0 || (millis() - gPendingModeAt) < kPostOtaModeDelayMs) {
-        return;
-    }
-
-    const uint8_t mode = gPendingMode;
-
-    gPendingMode = 0;
-    Serial.print(F("[ota] log window over, back to mode "));
-    Serial.println(mode);
-    setMode(mode);
 }
 
 void displayCommandPacket(const CommandPacket &pkt)
@@ -816,10 +786,6 @@ void handleKey(char ch)
         return;
     }
 
-    /* A key means the operator is driving again: the mode they pick, or the
-     * one they leave in place, wins over a pending post-OTA restore */
-    gPendingMode = 0;
-
     switch (ch) {
     case '1':
         setMode(kModeCar);
@@ -941,9 +907,6 @@ void loop()
     /* Queued log fragments: one per pass, after the received traffic */
     Log::service();
 
-    /* The post-OTA log window is over: give the operator's mode back */
-    otaService();
-
     if (gMode == kModeCar) {
         serviceCarProgram();
     }
@@ -980,9 +943,9 @@ void printHelp()
 {
     Serial.println(F("\n=== NrfLink - Gaspetto radio link tool ==="));
     Serial.println(F("Modes:"));
-    Serial.println(F("  1: car emulation (default) - plays the program the Box sends"));
+    Serial.println(F("  1: car emulation - plays the program the Box sends"));
     Serial.println(F("     on _car_, answers its ping, then reports the end on _box_"));
-    Serial.println(F("  2: box/sender - sends commands on _car_, reads telemetry on _box_"));
+    Serial.println(F("  2: box/sender (OTA mode, default) - listens on _box_, sends only on keys"));
     Serial.println(F("  3: quiet - radio idle, nothing sent or received, console only"));
     Serial.println(F("  ?: this help"));
     Serial.println(F("  f: ask the car to enter its DFU bootloader (works in any mode)"));
