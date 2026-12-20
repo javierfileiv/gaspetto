@@ -94,6 +94,7 @@ void GCar::clearEventQueue(void)
     if (_ctx.mainEventQueue) {
         _ctx.mainEventQueue->clear();
     }
+    queueSettlePending_ = false;
 }
 
 bool GCar::isTargetReached(void)
@@ -147,17 +148,28 @@ void GCar::work(void)
          * refuses it, and that is how a four-command program ran only its
          * first command. The test is on the state, not on the movement: a
          * movement that just ended leaves the car in PROCESSING until the end
-         * of this same call, and the next command would be refused there */
+         * of this same call, and the next command would be refused there.
+         * The extra settle pause keeps a chained turn from starting while the
+         * car still slides from the previous forward */
         const Event *next = _ctx.mainEventQueue->peek();
-        const bool held = next != nullptr && next->getEventId() == EventId::ACTION &&
-                          isMovementCommand(next->getPayload()) &&
-                          getCurrentStateId() != StateId::IDLE;
+        const bool nextIsMovement = next != nullptr && next->getEventId() == EventId::ACTION &&
+                                    isMovementCommand(next->getPayload());
+        bool settling = false;
+        if (nextIsMovement && queueSettlePending_) {
+            if ((millis() - queueSettleStartMs_) < QUEUE_SETTLE_MS) {
+                settling = true;
+            } else {
+                queueSettlePending_ = false;
+            }
+        }
+        const bool held = nextIsMovement && (getCurrentStateId() != StateId::IDLE || settling);
 
         if (!held) {
             Event evt;
 
             StateType *currentState = states[static_cast<uint8_t>(currentStateIndex)];
             _ctx.mainEventQueue->dequeue(evt);
+            queueSettlePending_ = false;
             LOG(F("GCar RX: processing "));
             LOG(eventIdToString(evt.getEventId()));
             if (evt.getEventId() == EventId::ACTION) {
@@ -186,6 +198,10 @@ void GCar::work(void)
     if (getCurrentStateId() != StateId::IDLE && isTargetReached()) {
         LOGLN(F("Target reached. Transitioning to IDLE state."));
         transitionTo(StateId::IDLE);
+        if (!_ctx.mainEventQueue->IsEmpty()) {
+            queueSettlePending_ = true;
+            queueSettleStartMs_ = millis();
+        }
     }
 
     /* A batch is over when the queue has drained and the car is back in IDLE.

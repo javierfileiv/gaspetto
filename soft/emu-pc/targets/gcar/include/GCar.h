@@ -36,6 +36,10 @@ const uint32_t MOTOR_TIMEOUT_MS = 2500; /* Default timeout for motor commands. *
 /* A quarter turn takes longer than a forward burst, and this timeout is only
  * the safety net: the turn ends on its angle, well before it */
 const uint32_t TURN_MOTOR_TIMEOUT_MS = 4000;
+/* A queued movement waits for the chassis to settle after the previous one:
+ * without this pause a turn fed just after a forward starts while the car is
+ * still sliding, so the arc depends on how the box queued the commands */
+const uint32_t QUEUE_SETTLE_MS = 400;
 
 /**
  * @brief Active object base type for GCar.
@@ -130,4 +134,6 @@ private:
     /* A batch is in flight once the queue held at least one command; the end
      * is the queue draining with the car back in IDLE */
     bool commandsQueued_ = false;
+    bool queueSettlePending_ = false;
+    unsigned long queueSettleStartMs_ = 0;
 };

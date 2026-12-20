@@ -498,6 +498,12 @@ TEST_F(SystemPIDTest, QueuedMovementsRunOneAfterTheOther)
     ASSERT_TRUE(isInState(StateId::IDLE));
     ASSERT_EQ(eventQueue.GetSize(), 1);
 
+    /* The queued turn waits for the chassis to settle before it starts */
+    const int settleCycles = (QUEUE_SETTLE_MS + PID_PERIOD_MS - 1) / PID_PERIOD_MS;
+    runWorkCycles(settleCycles - 1);
+    ASSERT_TRUE(isInState(StateId::IDLE));
+    ASSERT_EQ(eventQueue.GetSize(), 1);
+
     runWorkCycles(1);
     ASSERT_TRUE(isInState(StateId::PROCESSING));
     EXPECT_NEAR(movementController.buildTelemetryPacket().targetYaw, 90.0f, 0.01f);
