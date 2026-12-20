@@ -7,6 +7,18 @@
 namespace
 {
 Log imuLog;
+
+#ifndef IMU_AUTO_CALIBRATE
+/* Offsets measured once on the reference GCar, in sensor units: acceleration
+ * in m/s^2 and gyro in rad/s. Define IMU_AUTO_CALIBRATE to measure new ones
+ * at every boot instead */
+constexpr float kAccOffsetX = -0.1698f;
+constexpr float kAccOffsetY = -0.0814f;
+constexpr float kAccOffsetZ = 1.9208f;
+constexpr float kGyroOffsetX = -0.0288f;
+constexpr float kGyroOffsetY = 0.0170f;
+constexpr float kGyroOffsetZ = 0.0084f;
+#endif
 }
 
 // Conversion
@@ -28,6 +40,7 @@ bool IMUOrientation::begin(uint8_t addr, TwoWire *theWire)
 
 void IMUOrientation::calibrate(bool print)
 {
+#ifdef IMU_AUTO_CALIBRATE
     // Warm up
     for (int i = 0; i < 50; i++) {
         sensors_event_t a, g, temp;
@@ -53,8 +66,20 @@ void IMUOrientation::calibrate(bool print)
     offsets.gyroX = sumGx / N;
     offsets.gyroY = sumGy / N;
     offsets.gyroZ = sumGz / N;
+#else
+    offsets.accX = kAccOffsetX;
+    offsets.accY = kAccOffsetY;
+    offsets.accZ = kAccOffsetZ;
+    offsets.gyroX = kGyroOffsetX;
+    offsets.gyroY = kGyroOffsetY;
+    offsets.gyroZ = kGyroOffsetZ;
+#endif
     if (print) {
+#ifdef IMU_AUTO_CALIBRATE
         imuLog.logln(F("IMU Calibration complete"));
+#else
+        imuLog.logln(F("IMU fixed offsets"));
+#endif
         imuLog.log(F("Acc Offsets: "));
         imuLog.log(offsets.accX, 4);
         imuLog.log(',');
