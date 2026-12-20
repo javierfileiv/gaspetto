@@ -1,6 +1,7 @@
 #include "Arduino.h"
 #include "CommandPacket.h"
 #include "Events.h"
+#include "FirmwareVersion.h"
 #include "Log.h"
 #include "RF24.h"
 #include "RadioProtocol.h"
@@ -68,6 +69,7 @@ uint8_t gLogLineStarted[2] = { 0, 0 };
 
 /* Forward declarations */
 void printHelp();
+void printFirmwareVersion();
 void setMode(uint8_t mode);
 void sendTelemetry();
 void sendCarLog();
@@ -439,11 +441,11 @@ void respondVersion()
 
     answer.tag = static_cast<uint8_t>(PacketTag::Version);
     answer.wire = kWireProtocolVersion;
-    answer.build = 0; /* this tool carries no commit stamp of its own */
+    answer.build = static_cast<uint16_t>(FW_VERSION);
     /* Car mode still has a batch to play: the box keeps its yellow alive
      * exactly as it would with a real car */
     answer.busy = (gMode == kModeCar && (gProgramActive || gProgramCount > 0)) ? 1U : 0U;
-    strncpy(answer.version, "nrf-link", sizeof(answer.version) - 1);
+    strncpy(answer.version, FW_BUILD, sizeof(answer.version) - 1);
 
     radio_send(radio, &answer, sizeof(answer), kTxTimeoutMs);
 }
@@ -939,9 +941,20 @@ void loop()
     delay(5);
 }
 
+void printFirmwareVersion()
+{
+    Serial.print(F("NrfLink firmware build "));
+    Serial.print(FW_VERSION);
+    Serial.print(F(" ("));
+    Serial.print(FW_BUILD);
+    Serial.print(F("), wire protocol v"));
+    Serial.println(static_cast<int>(kWireProtocolVersion));
+}
+
 void printHelp()
 {
     Serial.println(F("\n=== NrfLink - Gaspetto radio link tool ==="));
+    printFirmwareVersion();
     Serial.println(F("Modes:"));
     Serial.println(F("  1: car emulation - plays the program the Box sends"));
     Serial.println(F("     on _car_, answers its ping, then reports the end on _box_"));
