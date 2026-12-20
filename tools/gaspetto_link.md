@@ -1,14 +1,15 @@
 # gaspetto_link
 
 `tools/gaspetto_link.py` is the PC side of the Gaspetto serial link. It talks to
-the NrfLink, to the box, or to both depending on the mode, and it covers four
-jobs: a plain console, flashing the NrfLink over its USB serial port, flashing
-the car over the radio, and flashing the box over USB.
+the NrfLink, to the box, or to both depending on the mode, and it covers a
+plain console plus flashing the NrfLink over its USB serial port, the car over
+the radio or through its direct USB DFU, and the box or bench over USB DFU.
 
 ```bash
 ./tools/gaspetto_link.py                      # console on the default port
 ./tools/gaspetto_link.py --port /dev/ttyUSB0  # NrfLink console
 ./tools/gaspetto_link.py --ota                # car firmware over the radio
+./tools/gaspetto_link.py --gcar               # car firmware over direct USB DFU
 ./tools/gaspetto_link.py --box                # box firmware over USB DFU
 ./tools/gaspetto_link.py --hw-test            # bench firmware over USB DFU
 ./tools/gaspetto_link.py --nrflink            # NrfLink firmware over USB serial
@@ -118,6 +119,34 @@ stripped, and the CRC covers only what the receiver counts.
 This mode needs the relay firmware that understands the stream. The NrfLink
 does; the GBox relay is part of the same OTA work and must be flashed with it.
 
+## Car firmware over direct USB (`--gcar`)
+
+`--gcar` (alias `--car`) rebuilds `GCar_pio` and flashes the car through the
+STM32 ROM bootloader once the car is already in DFU. If no DFU device is
+enumerated, it asks the NrfLink on its by-id port to send the radio DFU
+request: it pulses DTR so the Uno boots cleanly, waits for its banner, then
+sends the `f` key. The NrfLink is not needed when the car is already in DFU
+(hold BOOT0 and press RESET, or a previous request left it there).
+
+The application lives at `0x08008000`, after the bootloader and its validation
+record, so the flash is two uploads: the application first, then the record at
+`0x08004000` holding the image length and CRC32 that the bootloader checks
+before jumping. The record upload ends with `:leave`, which lets the bootloader
+boot the new firmware.
+
+```bash
+./tools/gaspetto_link.py --gcar
+./tools/gaspetto_link.py --gcar --no-build
+./tools/gaspetto_link.py --gcar --port /dev/ttyUSB0
+./tools/gaspetto_link.py --gcar --slow
+./tools/gaspetto_link.py --car path/to/firmware.bin
+```
+
+`--no-build` flashes the binary already in
+`GCar_pio/.pio/build/gcar/firmware.bin`. An explicit firmware path is taken
+as-is without rebuilding. `--slow` passes `dfu-util -t 512` to both uploads.
+`GCAR_NRF_PORT` overrides the NrfLink port when no `--port` is given.
+
 ## Box firmware over USB (`--box`)
 
 The box is its own relay, but it also has a USB CDC shell. `--box` (alias
@@ -209,9 +238,9 @@ drives the binary produced by the project.
 ## Requirements
 
 - PlatformIO (`pio` or `platformio`) for `--nrflink`, and for the default build
-  step in `--ota`, `--box` and `--hw-test`; `--no-build` and an explicit
-  firmware path do not need a rebuild in the DFU/OTA modes.
-- `dfu-util` for `--box` and `--hw-test`.
+  step in `--ota`, `--box`, `--hw-test` and `--gcar`; `--no-build` and an
+  explicit firmware path do not need a rebuild in the DFU/OTA modes.
+- `dfu-util` for `--box`, `--hw-test` and `--gcar`.
 - The relay firmware on the port for `--ota`, and a car that is powered and in
   radio range.
 - The box and the car must run the same wire protocol version; the link

@@ -12,6 +12,8 @@ Three modes:
     the ROM bootloader, then flash it with dfu-util.
   - --hw-test: same for the arduino_box_hw_test bench firmware. One `D`
     command enters DFU on both shells.
+  - --gcar (or --car): rebuild the car firmware and flash it through its
+    direct USB DFU, writing the application and its validation record.
   - --nrflink: rebuild the NrfLink firmware and upload it over its USB
     serial port (the Uno's Arduino bootloader), using the by-id port by
     default.
@@ -37,6 +39,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import termios
 import time
 import tty
@@ -87,6 +90,12 @@ GBOX_APP_ADDRESS = "0x08000000"
 # dfu-util has no delay setting; reducing the USB transfer size slows the
 # download and gives flaky cables or hubs smaller bursts to carry
 DFU_SLOW_TRANSFER_SIZE = 512
+# The car's application starts after its bootloader and record; direct USB
+# flashing writes the app and rewrites the validation record the bootloader
+# checks before jumping
+GCAR_APP_ADDRESS = "0x08008000"
+GCAR_META_ADDRESS = "0x08004000"
+NRFLINK_BOOT_WAIT = 2.0
 # All three shells answer '?' with their identity line: the same probe works
 # whether the relay is a GBox, an NrfLink on an Uno or an NrfLink on a CDC
 RELAY_WELCOME_RE = re.compile(
@@ -484,6 +493,125 @@ def _flash_box(firmware, slow=False):
     ])
     print(" ".join(cmd), flush=True)
     return subprocess.call(cmd)
+
+
+def _request_car_dfu(port):
+    """Ask the NrfLink for the car's DFU request: pulse DTR so the Uno boots
+    cleanly, wait for its banner, then send the 'f' key that transmits the
+    tagged DFU_REQUEST event to the car."""
+    if not os.path.exists(port):
+        print(f"[gcar] NrfLink port missing: {port}")
+        print("[gcar] Give --port <port>, or put the car in DFU with BOOT0/RESET")
+        return False
+
+    try:
+        fd = _open_port(port, reset=False)
+    except (OSError, termios.error) as error:
+        print(f"[gcar] Could not open {port}: {error}")
+        return False
+
+    try:
+        try:
+            fcntl.ioctl(fd, termios.TIOCMBIC, struct.pack("I", termios.TIOCM_DTR))
+            time.sleep(0.05)
+            fcntl.ioctl(fd, termios.TIOCMBIS, struct.pack("I", termios.TIOCM_DTR))
+        except OSError:
+            pass
+        time.sleep(NRFLINK_BOOT_WAIT)
+        print(f"[gcar] Asking NrfLink on {port} to send the DFU request ...", flush=True)
+        _write_all(fd, b"f")
+        time.sleep(0.2)
+    finally:
+        os.close(fd)
+    return True
+
+
+def _dfu_write(address, firmware, leave, slow=False):
+    dfu = shutil.which("dfu-util")
+    if dfu is None:
+        print("[gcar] dfu-util not found")
+        return 1
+
+    cmd = [
+        dfu,
+        "-d", f"{DFU_VID}:{DFU_PID}",
+        "-a", "0",
+    ]
+    if slow:
+        cmd.extend(["-t", str(DFU_SLOW_TRANSFER_SIZE)])
+    cmd.extend([
+        "-s", f"{address}:leave" if leave else address,
+        "-D", firmware,
+    ])
+    print(" ".join(cmd), flush=True)
+    return subprocess.call(cmd)
+
+
+def _write_car_record(payload, crc):
+    """Write the validation record the car bootloader checks before jumping"""
+    record = struct.pack("<4sHHII", b"GCAR", 1, 0, len(payload), crc)
+    handle, path = tempfile.mkstemp(prefix="gcar_meta_", suffix=".bin")
+
+    try:
+        with os.fdopen(handle, "wb") as stream:
+            stream.write(record)
+    except OSError:
+        if os.path.exists(path):
+            os.unlink(path)
+        raise
+
+    return path
+
+
+def _flash_gcar_mode(port, firmware, build, slow=False):
+    if build:
+        code = _build()
+        if code != 0:
+            return code
+
+    if not os.path.exists(firmware):
+        print(f"[gcar] No firmware at {firmware}")
+        return 1
+
+    print(f"[gcar] Firmware: {firmware}", flush=True)
+
+    if not _dfu_device_present():
+        if port is None:
+            port = os.environ.get("GCAR_NRF_PORT") or NRFLINK_PORT_DEFAULT
+        if not _request_car_dfu(port):
+            return 1
+        print(f"[gcar] Waiting up to {DFU_TIMEOUT:g}s for the car's DFU device ...",
+              flush=True)
+        if not _wait_for_dfu(DFU_TIMEOUT):
+            print("[gcar] ERROR: no DFU device appeared. Check that the car is powered "
+                  "and in range, or hold BOOT0 and press RESET.")
+            return 1
+    else:
+        print("[gcar] DFU device already present, skipping the NrfLink request")
+
+    with open(firmware, "rb") as handle:
+        payload = _image_payload(handle.read())
+    crc = zlib.crc32(payload) & 0xFFFFFFFF
+    print(f"[gcar] {len(payload)} bytes, CRC32 0x{crc:08X}", flush=True)
+
+    print("[gcar] Uploading the application ...", flush=True)
+    code = _dfu_write(GCAR_APP_ADDRESS, firmware, leave=False, slow=slow)
+    if code != 0:
+        print(f"[gcar] dfu-util failed on the application (exit {code})")
+        return code
+
+    meta_path = _write_car_record(payload, crc)
+    try:
+        print("[gcar] Uploading the validation record ...", flush=True)
+        code = _dfu_write(GCAR_META_ADDRESS, meta_path, leave=True, slow=slow)
+    finally:
+        os.unlink(meta_path)
+
+    if code != 0:
+        print(f"[gcar] dfu-util failed on the validation record (exit {code})")
+        return code
+    print("[gcar] Flash complete.", flush=True)
+    return 0
 
 
 def _flash_box_mode(port, firmware, build, build_function, slow=False):
@@ -960,7 +1088,7 @@ def _stream(fd, payload):
 
 
 def _usage():
-    print("usage: gaspetto_link.py [--ota | --box | --hw-test | --nrflink | --import FILE]")
+    print("usage: gaspetto_link.py [--ota | --box | --hw-test | --gcar | --nrflink | --import FILE]")
     print("                        [--no-build] [--port <port>] [--logs N] [--no-stay]")
     print("                        [--slow] [--echo|--no-echo] [firmware.bin]")
     print("       no option: attach to the port like tio, Ctrl-] to leave;")
@@ -970,13 +1098,15 @@ def _usage():
     print("       --box (--dfu): rebuild the box firmware, ask its shell for DFU,")
     print("                      flash it with dfu-util, then attach the console")
     print("       --hw-test: same for the arduino_box_hw_test bench firmware")
+    print("       --gcar (--car): rebuild and flash the GCar through its direct USB DFU,")
+    print("                       writing the application and the validation record")
     print("       --nrflink: rebuild and flash the NrfLink Uno over its USB serial port,")
     print("                  then attach its console (Ctrl-] to leave)")
     print("       --import FILE: restore a jig campaign block into the bench flash")
     print("       the DFU request is 'D' on both shells")
-    print("       --no-build: with --ota, --box, --hw-test, --nrflink or the console menu,")
-    print("                   use the binary already built")
-    print(f"       --slow: with --box/--hw-test or the console flash menu, pass")
+    print("       --no-build: with --ota, --box, --hw-test, --gcar, --nrflink or the")
+    print("                   console menu, use the binary already built")
+    print(f"       --slow: with --box/--hw-test/--gcar or the console flash menu, pass")
     print(f"               dfu-util -t {DFU_SLOW_TRANSFER_SIZE} (smaller USB transfers)")
     print("       --logs N: read the port for N seconds and leave, no hand-off")
     print("       --stay: with --ota, keep the interactive console after the image")
@@ -999,14 +1129,20 @@ def _main(argv):
 
     ota = "--ota" in argv
     nrflink = "--nrflink" in argv
+    gcar = "--gcar" in argv or "--car" in argv
     hw_test = "--hw-test" in argv
     box = "--box" in argv or "--dfu" in argv or hw_test
     slow = "--slow" in argv
-    if ota and (box or nrflink):
-        print("[link] --ota flashes the car, --box/--hw-test/--nrflink flashes a board: pick one")
+    if ota and (box or nrflink or gcar):
+        print("[link] --ota flashes the car over radio; pick one mode: --box, --hw-test, "
+              "--gcar or --nrflink")
         return 1
     if nrflink and box:
         print("[link] --nrflink flashes the NrfLink, --box/--hw-test flashes the STM32: pick one")
+        return 1
+    if gcar and (box or nrflink):
+        print("[link] --gcar flashes the GCar, --box/--hw-test/--nrflink flashes a board: "
+              "pick one")
         return 1
 
     port = None
@@ -1040,13 +1176,21 @@ def _main(argv):
         echo = False
 
     if import_file:
-        if ota or box or nrflink:
+        if ota or box or nrflink or gcar:
             print("[link] --import works alone: it only writes the bench flash")
             return 1
         port = port or _resolve_port()
         if port is None:
             return 1
         return _import_campaign(port, import_file)
+
+    if gcar:
+        firmware = _default_firmware()
+        build = "--no-build" not in argv
+        if explicit:
+            firmware = explicit[0]
+            build = False
+        return _flash_gcar_mode(port, firmware, build, slow)
 
     if nrflink:
         if explicit:

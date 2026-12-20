@@ -141,6 +141,7 @@ itself through its serial DFU command.
 ./tools/gaspetto_link.py --port /dev/ttyUSB0   # NrfLink console
 ./tools/gaspetto_link.py --port /dev/ttyACM0   # box console
 ./tools/gaspetto_link.py --ota                 # car firmware over the radio
+./tools/gaspetto_link.py --gcar                # car firmware over direct USB DFU
 ./tools/gaspetto_link.py --box                 # box firmware over USB DFU
 ```
 
@@ -167,8 +168,9 @@ image is intact:
 The bootloader checks that an image is present, that the validation record
 matches it, and jumps to it. It is flashed by hand, and again only when it
 changes: put the board in DFU, then `pio run -d soft/pio/GCar_boot -t upload`.
-Application uploads go to `0x08008000`, which `tools/gcar_dfu_upload.py` already
-uses. Each upload writes the record too: the image length and its CRC32.
+Application uploads go to `0x08008000`, which `tools/gcar_dfu_upload.py` and
+`tools/gaspetto_link.py --gcar` both use. Each upload writes the record too:
+the image length and its CRC32.
 
 When the record carries the copy-pending flag, the bootloader copies the
 staging area into the application slot first, verifies the CRC on the copied
