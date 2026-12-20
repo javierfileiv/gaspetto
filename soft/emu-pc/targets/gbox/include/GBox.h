@@ -79,7 +79,9 @@ public:
     void runEmptyBoardAnimation();
     void runRfErrorAnimation();
     void runProgramDoneAnimation();
-    void scanSlots();
+    /* Scan all slots, then re-check the radio chip; true when every ADS read
+     * and the nRF24 check passed, updating systemOk_ to that same result */
+    bool scanSlots();
     bool buildProgram(ProgramPacket &packet, bool &isEmpty);
     bool sendProgram(const ProgramPacket &program);
 

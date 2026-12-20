@@ -48,6 +48,11 @@ public:
         systemOk_ = ok;
     }
 
+    bool systemOk() const
+    {
+        return systemOk_;
+    }
+
     const char *pieceName(BoxPieceId piece) const
     {
         return pieceToString(piece);
@@ -482,6 +487,41 @@ TEST(GBoxFsmTest, HealthCheckMarksTheSystemOk)
     BoxTestRig rig;
 
     EXPECT_TRUE(rig.box.runHealthCheck());
+}
+
+TEST(GBoxFsmTest, SuccessfulScanRecoversSystemOkAfterBootFailure)
+{
+    BoxTestRig rig;
+
+    rig.box.setSystemOk(false);
+    gbox_test::injectEmptyBoard(rig.box);
+
+    ASSERT_EQ(rig.box.postEvent(makeButtonPressedEvent()), 0);
+    rig.box.work();
+
+    EXPECT_TRUE(rig.box.systemOk());
+    EXPECT_EQ(rig.box.getCurrentState(), &rig.idleState);
+}
+
+TEST(GBoxFsmTest, FailedScanKeepsSystemOkFalseAndSkipsTheBuild)
+{
+    BoxTestRig rig;
+
+    rig.box.setSystemOk(true);
+    setenv("ADS_BEGIN_FAIL", "1", 1);
+
+    EXPECT_CALL(rig.mockRf24, _stopListening()).Times(0);
+    EXPECT_CALL(rig.mockRf24, _startWrite(_, _, _)).Times(0);
+    EXPECT_CALL(rig.mockRf24, _txStandBy(_, _)).Times(0);
+    EXPECT_CALL(rig.mockRf24, _startListening()).Times(0);
+
+    ASSERT_EQ(rig.box.postEvent(makeButtonPressedEvent()), 0);
+    rig.box.work();
+
+    EXPECT_FALSE(rig.box.systemOk());
+    EXPECT_EQ(rig.box.getCurrentState(), &rig.idleState);
+
+    unsetenv("ADS_BEGIN_FAIL");
 }
 
 TEST(GBoxFsmTest, HealthStatusLightsTheBuildPixel)

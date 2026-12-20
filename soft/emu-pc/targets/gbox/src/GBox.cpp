@@ -607,28 +607,40 @@ void GBox::runProgramDoneAnimation()
     blackoutLeds();
 }
 
-void GBox::scanSlots()
+bool GBox::scanSlots()
 {
-    for (const AdsDeviceConfig &device : kAdsDevices) {
+    enum class DeviceScanState : uint8_t { NotTested = 0, Ok = 1, Fail = 2 };
+
+    std::array<DeviceScanState, kAdsDevices.size()> deviceStates{};
+    std::size_t failedDevice = kAdsDevices.size();
+    bool scanOk = true;
+
+    /* Starting from INVALID keeps an abort from leaving stale readings from
+     * the previous scan in the untouched slots */
+    for (auto &reading : lastScan) {
+        reading.rawValue = 0;
+        reading.piece = BoxPieceId::INVALID;
+    }
+
+    for (std::size_t deviceIndex = 0; deviceIndex < kAdsDevices.size() && scanOk; ++deviceIndex) {
+        const AdsDeviceConfig &device = kAdsDevices[deviceIndex];
         Adafruit_ADS1115 ads;
         TwoWire &deviceWire = wireForAdsBus(device.bus);
 
         if (!ads.begin(device.address, &deviceWire)) {
+            deviceStates[deviceIndex] = DeviceScanState::Fail;
+            failedDevice = deviceIndex;
+            scanOk = false;
             LOG("ADS init failed [");
             LOG(busName(device.bus));
             LOG(" addr=0x");
             LOG(device.address, HEX);
             LOGLN("]");
-            for (uint8_t channel = 0; channel < kChannelsPerAds; ++channel) {
-                const std::size_t slot = static_cast<std::size_t>(device.slotBase) + channel;
-                lastScan[slot].rawValue = 0;
-                lastScan[slot].piece = BoxPieceId::INVALID;
-            }
             continue;
         }
 
         ads.setGain(GAIN_ONE);
-        for (uint8_t channel = 0; channel < kChannelsPerAds; ++channel) {
+        for (uint8_t channel = 0; channel < kChannelsPerAds && scanOk; ++channel) {
             const std::size_t slot = static_cast<std::size_t>(device.slotBase) + channel;
             updateScanAnimation();
             bool readOk = false;
@@ -727,6 +739,9 @@ void GBox::scanSlots()
                 LOG(" => ");
                 LOGLN(pieceToString(lastScan[slot].piece));
             } else {
+                deviceStates[deviceIndex] = DeviceScanState::Fail;
+                failedDevice = deviceIndex;
+                scanOk = false;
                 LOG(": ADC read failed valid=");
                 LOG(bestValidSamples);
                 LOG("/");
@@ -743,7 +758,54 @@ void GBox::scanSlots()
              * like the car stopped */
             serviceProgramAnimation();
         }
+
+        if (scanOk) {
+            deviceStates[deviceIndex] = DeviceScanState::Ok;
+        }
     }
+
+    if (!scanOk) {
+        LOG("GBox: scan stopped at ");
+        LOG(busName(kAdsDevices[failedDevice].bus));
+        LOG(" 0x");
+        LOG(kAdsDevices[failedDevice].address, HEX);
+        LOGLN("; ADS status:");
+        for (std::size_t deviceIndex = 0; deviceIndex < kAdsDevices.size(); ++deviceIndex) {
+            LOG("  ");
+            LOG(busName(kAdsDevices[deviceIndex].bus));
+            LOG(" 0x");
+            LOG(kAdsDevices[deviceIndex].address, HEX);
+            LOG(": ");
+            switch (deviceStates[deviceIndex]) {
+            case DeviceScanState::Ok:
+                LOGLN("OK");
+                break;
+            case DeviceScanState::Fail:
+                LOGLN("FAIL");
+                break;
+            case DeviceScanState::NotTested:
+            default:
+                LOGLN("not tested");
+                break;
+            }
+        }
+        systemOk_ = false;
+        return false;
+    }
+
+    /* The scan already probed every ADS device and all twenty channels; the
+     * only health component left is the radio chip itself, read in one SPI
+     * transaction after the scan instead of delaying the slot walk. A cable
+     * reconnected after boot then recovers the board status without a reset */
+    bool radioOk = false;
+    if (_ctx.radioController != nullptr) {
+        radioOk = _ctx.radioController->isChipConnected();
+    }
+    if (!radioOk) {
+        LOGLN("GBox: scan health failed: nRF24 not answering");
+    }
+    systemOk_ = radioOk;
+    return systemOk_;
 }
 
 bool GBox::buildProgram(ProgramPacket &packet, bool &isEmpty)

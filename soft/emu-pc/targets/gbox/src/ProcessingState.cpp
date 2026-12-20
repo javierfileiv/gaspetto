@@ -18,12 +18,15 @@ void ProcessingState::enter()
     if (!appending) {
         box->startScanAnimation();
     }
-    box->scanSlots();
+    const bool scanOk = box->scanSlots();
     if (!appending) {
         box->stopScanAnimation();
     }
 
-    const bool programReady = box->buildProgram(packet, isEmpty);
+    /* A failed scan or radio check must not reach the build/send path: the
+     * health result was refreshed by scanSlots(), so hot-replugged cables
+     * recover on this scan while a still-broken board refuses the program */
+    const bool programReady = scanOk && box->buildProgram(packet, isEmpty);
     box->setSensorRailEnabled(false);
 
     if (!programReady) {
