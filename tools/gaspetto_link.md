@@ -1,9 +1,9 @@
 # gaspetto_link
 
 `tools/gaspetto_link.py` is the PC side of the Gaspetto serial link. It talks to
-the NrfLink, to the box, or to both depending on the mode, and it covers three
-jobs: a plain console, flashing the car over the radio, and flashing the box
-over USB.
+the NrfLink, to the box, or to both depending on the mode, and it covers four
+jobs: a plain console, flashing the NrfLink over its USB serial port, flashing
+the car over the radio, and flashing the box over USB.
 
 ```bash
 ./tools/gaspetto_link.py                      # console on the default port
@@ -11,6 +11,7 @@ over USB.
 ./tools/gaspetto_link.py --ota                # car firmware over the radio
 ./tools/gaspetto_link.py --box                # box firmware over USB DFU
 ./tools/gaspetto_link.py --hw-test            # bench firmware over USB DFU
+./tools/gaspetto_link.py --nrflink            # NrfLink firmware over USB serial
 ```
 
 ## The port
@@ -24,7 +25,14 @@ The default port is the box's CDC device:
 `--port <port>` overrides it. `GASPETTO_LINK_PORT` does the same from the
 environment, and the older `GCAR_NRF_PORT` is still accepted as a fallback. The
 NrfLink is usually `/dev/ttyUSB0`, the box `/dev/ttyACM0`, but the `by-id` path
-is what survives a replug.
+is what survives a replug. `--nrflink` uses the NrfLink's by-id port by
+default:
+
+```
+/dev/serial/by-id/usb-1a86_USB_Serial-if00-port0
+```
+
+Pass `--port <port>` to `--nrflink` when the Uno enumerates under another path.
 
 ## Console
 
@@ -69,25 +77,34 @@ the box port to use it.
 The car has no USB command channel, so its image travels over the nRF24 link.
 The relay on the port, the NrfLink or the GBox, turns a binary stream from its
 serial port into OTA packets. `--ota` rebuilds `GCar_pio` first, streams the
-image, then stays on the console so the car's boot lines can be read without
-opening another terminal.
+image, then listens for the car's boot logs over the radio.
+
+Before streaming, the tool sends the single `?` key all three firmwares accept
+and parses the identity line (`GBox firmware build ...`, `NrfLink firmware
+build ...` or `hw-test firmware build ...`), so it knows which relay it is
+talking to even when both are CDC ports. A GBox keeps its interactive console
+after the OTA until `Ctrl-]`; an NrfLink uses a timed log window of `--logs N`
+seconds (`10` s by default) and exits automatically. `--stay` forces the
+interactive console, `--no-stay` forces the timed window on GBox, and `--logs N`
+sets the window length.
 
 After an accepted image the NrfLink stays in its OTA/box mode (mode 2), which
 only listens on `_box_` for the car's telemetry and logs and emits nothing until
-a key asks for another mode. Keys `1`, `2` and `3` remain available in the
+a key asks for another mode. Keys `1`, `2` and `3` remain available in an
 attached console to return to car emulation, box/sender or quiet mode.
 
 ```bash
 ./tools/gaspetto_link.py --ota
 ./tools/gaspetto_link.py --ota --no-build
 ./tools/gaspetto_link.py --ota --port /dev/ttyUSB0 --logs 10
+./tools/gaspetto_link.py --ota --stay
+./tools/gaspetto_link.py --ota --no-stay
 ./tools/gaspetto_link.py --ota path/to/firmware.bin
 ```
 
 `--no-build` sends the binary already in
 `GCar_pio/.pio/build/gcar/firmware.bin`. An explicit firmware path is taken
-as-is, without rebuilding. `--no-stay` uses the log window instead of the
-console hand-off.
+as-is, without rebuilding.
 
 The stream starts with a `0x01` byte, then the image length and its CRC32 as two
 little-endian words, then the image itself in 28-byte chunks. The relay sends
@@ -106,21 +123,25 @@ does; the GBox relay is part of the same OTA work and must be flashed with it.
 The box is its own relay, but it also has a USB CDC shell. `--box` (alias
 `--dfu`) rebuilds `GBox_pio`, writes `D` on the box's serial port, waits for
 the STM32 ROM bootloader to enumerate as `0483:df11`, then runs `dfu-util` on
-`0x08000000:leave`. The production shell compares its `d` command
-case-insensitively, so the same `D` works there.
+`0x08000000:leave`. After the flash the port is reopened and the GBox console
+stays attached by default until `Ctrl-]`. The production shell compares its
+`d` command case-insensitively, so the same `D` works there.
 
 ```bash
 ./tools/gaspetto_link.py --box
 ./tools/gaspetto_link.py --box --no-build
 ./tools/gaspetto_link.py --box --port /dev/ttyACM0
 ./tools/gaspetto_link.py --box --slow
+./tools/gaspetto_link.py --box --no-stay
+./tools/gaspetto_link.py --box --logs 5
 ./tools/gaspetto_link.py --dfu path/to/firmware.bin
 ```
 
 `--no-build` sends the binary already in
 `GBox_pio/.pio/build/blackpill_f411ce/firmware.bin`. An explicit firmware path
 is taken as-is. If the board is already in DFU mode, the script skips the serial
-step and flashes directly.
+step and flashes directly. `--no-stay` exits immediately after the flash, while
+`--logs N` reads the returned console for N seconds instead of keeping it open.
 
 `--slow` passes `dfu-util -t 512` to use 512-byte USB transfers instead of the
 2048-byte default. dfu-util has no delay option, so smaller transfers are the
@@ -155,14 +176,42 @@ the same operation as `--box`, only the project differs.
 `--no-build` sends the binary already in
 `arduino_box_hw_test/.pio/build/arduino_box_hw_test/firmware.bin`. An explicit
 firmware path is taken as-is. If the bench is already in DFU, the serial step
-is skipped. Once the bench is flashed, the same port can be asked for its
-normal console without any DFU step.
+is skipped. After the flash the bench console stays attached by default until
+`Ctrl-]`; `--no-stay` exits immediately and `--logs N` reads the port for N
+seconds.
+
+## NrfLink firmware over USB (`--nrflink`)
+
+The NrfLink is an Arduino Uno with the Arduino bootloader, so it is flashed
+through its USB serial adapter rather than DFU. `--nrflink` builds
+`soft/pio/NrfLink_pio` and runs the PlatformIO `upload` target with the Uno's
+by-id port, `/dev/serial/by-id/usb-1a86_USB_Serial-if00-port0`, passed as
+`--upload-port`. After the reset the NrfLink boot banner prints its firmware
+build and revision.
+
+```bash
+./tools/gaspetto_link.py --nrflink
+./tools/gaspetto_link.py --nrflink --no-build
+./tools/gaspetto_link.py --nrflink --port /dev/ttyUSB1
+./tools/gaspetto_link.py --nrflink --no-stay
+./tools/gaspetto_link.py --nrflink --logs 5
+```
+
+After a successful upload, `--nrflink` waits for the Uno's serial port to
+return and attaches the interactive console, like the normal console mode, so
+`Ctrl-]` leaves and the BOOT banner and keys are visible. `--no-stay` returns
+to the shell immediately after the flash, and `--logs N` reads the port for N
+seconds instead of attaching the interactive console. `--no-build` uploads the
+existing `NrfLink_pio/.pio/build/nrflink/firmware.hex` using PlatformIO's
+`nobuild` target. The mode takes no firmware path: PlatformIO's Arduino uploader
+drives the binary produced by the project.
 
 ## Requirements
 
-- PlatformIO (`pio` or `platformio`) for the default build step in `--ota` and
-  `--box`; `--no-build` and an explicit firmware path do not need it.
-- `dfu-util` for `--box`.
+- PlatformIO (`pio` or `platformio`) for `--nrflink`, and for the default build
+  step in `--ota`, `--box` and `--hw-test`; `--no-build` and an explicit
+  firmware path do not need a rebuild in the DFU/OTA modes.
+- `dfu-util` for `--box` and `--hw-test`.
 - The relay firmware on the port for `--ota`, and a car that is powered and in
   radio range.
 - The box and the car must run the same wire protocol version; the link

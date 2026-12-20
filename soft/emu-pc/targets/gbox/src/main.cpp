@@ -245,6 +245,7 @@ void handleUsbMaintenanceCommands()
                 } else if (commandEqualsIgnoreCase(command, "help") ||
                            commandEqualsIgnoreCase(command, "h") ||
                            commandEqualsIgnoreCase(command, "?")) {
+                    printFirmwareVersion();
                     LOGLN("USB commands: dfu (d), reset (r), help (h, ?), ver (v), car (c), "
                           "idle (i), irq (q)");
                     LOGLN("OTA: send a 0x01 byte then the image, the port becomes the relay");

@@ -12,6 +12,9 @@ Three modes:
     the ROM bootloader, then flash it with dfu-util.
   - --hw-test: same for the arduino_box_hw_test bench firmware. One `D`
     command enters DFU on both shells.
+  - --nrflink: rebuild the NrfLink firmware and upload it over its USB
+    serial port (the Uno's Arduino bootloader), using the by-id port by
+    default.
 
 The car has no USB command channel, so the image travels over the nRF24 link:
 The relay turns a binary stream from its serial port into OTA packets. The stream
@@ -28,6 +31,7 @@ part of it, and the CRC covers only what the receiver will count.
 import fcntl
 import glob
 import os
+import re
 import select
 import shutil
 import struct
@@ -69,6 +73,8 @@ LINK_PORT_DEFAULT = "/dev/serial/by-id/usb-STMicroelectronics_BLACKPILL_F411CE_C
 GCAR_ENV = "gcar"
 GBOX_ENV = "blackpill_f411ce"
 HWTEST_ENV = "arduino_box_hw_test"
+NRFLINK_ENV = "nrflink"
+NRFLINK_PORT_DEFAULT = "/dev/serial/by-id/usb-1a86_USB_Serial-if00-port0"
 # The box jumps to the STM32 ROM bootloader and re-enumerates as this device;
 # the application lives at the start of the flash, under the ROM's own layout
 DFU_VID = "0483"
@@ -81,6 +87,11 @@ GBOX_APP_ADDRESS = "0x08000000"
 # dfu-util has no delay setting; reducing the USB transfer size slows the
 # download and gives flaky cables or hubs smaller bursts to carry
 DFU_SLOW_TRANSFER_SIZE = 512
+# All three shells answer '?' with their identity line: the same probe works
+# whether the relay is a GBox, an NrfLink on an Uno or an NrfLink on a CDC
+RELAY_WELCOME_RE = re.compile(
+    r"(GBox|NrfLink|hw-test) firmware build (\d+) \(([^)]*)\), wire protocol v(\d+)"
+)
 
 
 def _root():
@@ -100,6 +111,10 @@ def _hwtest_project():
     return os.path.join(_root(), "soft", "pio", "arduino_box_hw_test")
 
 
+def _nrflink_project():
+    return os.path.join(_root(), "soft", "pio", "NrfLink_pio")
+
+
 def _default_firmware():
     return os.path.join(_gcar_project(), ".pio", "build", GCAR_ENV, "firmware.bin")
 
@@ -110,6 +125,10 @@ def _default_gbox_firmware():
 
 def _default_hwtest_firmware():
     return os.path.join(_hwtest_project(), ".pio", "build", HWTEST_ENV, "firmware.bin")
+
+
+def _default_nrflink_firmware():
+    return os.path.join(_nrflink_project(), ".pio", "build", NRFLINK_ENV, "firmware.hex")
 
 
 def _find_pio():
@@ -148,6 +167,74 @@ def _build_gbox():
 
 def _build_hwtest():
     return _build_project(_hwtest_project(), HWTEST_ENV, "hw-test", _default_hwtest_firmware())
+
+
+def _flash_nrflink(port, build):
+    """Build and upload the Uno over its Arduino bootloader through
+    PlatformIO: --no-build uses the existing hex with the nobuild target."""
+    pio = _find_pio()
+    if pio is None:
+        print("[nrflink] PlatformIO not found: cannot flash")
+        return 1
+
+    if not os.path.exists(port):
+        print(f"[nrflink] NrfLink port missing: {port}")
+        print("[nrflink] Give --port <port> to point at the Uno's USB serial adapter")
+        return 1
+
+    firmware = _default_nrflink_firmware()
+    if not build and not os.path.exists(firmware):
+        print(f"[nrflink] No firmware at {firmware}")
+        print("[nrflink] Build it first: pio run -d soft/pio/NrfLink_pio")
+        return 1
+
+    cmd = [pio, "run", "-d", _nrflink_project(), "-e", NRFLINK_ENV]
+    if build:
+        print(f"[nrflink] Building and flashing {firmware} ...", flush=True)
+    else:
+        cmd.extend(["-t", "nobuild"])
+        print(f"[nrflink] Flashing existing {firmware} ...", flush=True)
+    cmd.extend(["-t", "upload", "--upload-port", port])
+    print(f"[nrflink] Port: {port}", flush=True)
+
+    result = subprocess.call(cmd)
+    if result == 0:
+        print("[nrflink] Flash complete.", flush=True)
+    return result
+
+
+def _attach_after_flash(port, label, no_stay, echo, show_logs, log_seconds, allow_flash,
+                        build, slow):
+    """After a flash, keep the console attached by default unless --no-stay.
+    --logs N swaps the interactive console for a timed read window."""
+    if no_stay:
+        return 0
+
+    if show_logs or not (sys.stdin.isatty() and sys.stdout.isatty()):
+        if not show_logs:
+            return 0
+        if not _wait_for_port(port):
+            print(f"[{label}] The port did not come back; leaving.")
+            return 1
+        try:
+            fd = _open_port(port, reset=False)
+        except OSError as error:
+            print(f"[{label}] Could not open {port}: {error}")
+            return 1
+        print(f"[{label}] {port} open, reading for {log_seconds:g} s", flush=True)
+        try:
+            _show_logs(fd, log_seconds)
+        except KeyboardInterrupt:
+            print()
+        finally:
+            os.close(fd)
+        return 0
+
+    if not _wait_for_port(port):
+        print(f"[{label}] The port did not come back; leaving.")
+        return 1
+    echo_mode = _remote_echoes(port) if echo is None else echo
+    return _console_session(port, echo_mode, allow_flash, build, slow)
 
 
 # The jig prints its campaign between two fixed markers; the console keeps a
@@ -444,6 +531,41 @@ def _resolve_port():
     for candidate in sorted(glob.glob("/dev/serial/by-id/*")):
         print(f"[link]   {candidate}")
     print(f"[link] Set {LINK_PORT_ENV}=<port> (or {LEGACY_PORT_ENV}) to point at the relay board")
+    return None
+
+
+def _identify_relay(fd, timeout=1.5):
+    """Ask the shell for its help with the single '?' key all three firmwares
+    share, and parse the identity line that names the board and its build.
+    Drain the rest of the reply so the OTA stream starts on a clean port."""
+    _write_all(fd, b"?\n")
+    deadline = time.time() + timeout
+    seen = ""
+    match = None
+
+    while time.time() < deadline:
+        ready, _, _ = select.select([fd], [], [], 0.05)
+        if not ready:
+            continue
+        try:
+            data = os.read(fd, 256)
+        except BlockingIOError:
+            continue
+        if not data:
+            break
+        seen += data.decode(errors="ignore")
+        if match is None:
+            match = RELAY_WELCOME_RE.search(seen)
+            if match is not None:
+                # Let the tail of the help text finish before streaming
+                deadline = min(deadline, time.time() + 0.25)
+
+    if match is not None:
+        return match.groups()
+    if "NrfLink - Gaspetto radio link tool" in seen:
+        # Older NrfLink images print the banner but not the build line yet;
+        # still identify them so a CDC NrfLink is not mistaken for a GBox
+        return ("NrfLink", "unknown", "unknown", "?")
     return None
 
 
@@ -838,29 +960,36 @@ def _stream(fd, payload):
 
 
 def _usage():
-    print("usage: gaspetto_link.py [--ota | --box | --hw-test | --import FILE] [--no-build]")
-    print("                        [--port <port>] [--logs N] [--no-stay] [--slow]")
-    print("                        [--echo|--no-echo] [firmware.bin]")
+    print("usage: gaspetto_link.py [--ota | --box | --hw-test | --nrflink | --import FILE]")
+    print("                        [--no-build] [--port <port>] [--logs N] [--no-stay]")
+    print("                        [--slow] [--echo|--no-echo] [firmware.bin]")
     print("       no option: attach to the port like tio, Ctrl-] to leave;")
     print("                  Ctrl-T then b/h flashes GBox or hw_test")
-    print("       --ota: rebuild the car firmware, send it, then stay on the console")
+    print("       --ota: rebuild the car firmware, send it, then listen for boot logs")
+    print("              (NrfLink: --logs N, default 10 s; GBox: stays on its console)")
     print("       --box (--dfu): rebuild the box firmware, ask its shell for DFU,")
-    print("                      then flash it with dfu-util")
+    print("                      flash it with dfu-util, then attach the console")
     print("       --hw-test: same for the arduino_box_hw_test bench firmware")
+    print("       --nrflink: rebuild and flash the NrfLink Uno over its USB serial port,")
+    print("                  then attach its console (Ctrl-] to leave)")
     print("       --import FILE: restore a jig campaign block into the bench flash")
     print("       the DFU request is 'D' on both shells")
-    print("       --no-build: with --ota, --box, --hw-test or the console menu,")
+    print("       --no-build: with --ota, --box, --hw-test, --nrflink or the console menu,")
     print("                   use the binary already built")
     print(f"       --slow: with --box/--hw-test or the console flash menu, pass")
     print(f"               dfu-util -t {DFU_SLOW_TRANSFER_SIZE} (smaller USB transfers)")
     print("       --logs N: read the port for N seconds and leave, no hand-off")
-    print("       --no-stay: with --ota, use the log window instead of the console")
+    print("       --stay: with --ota, keep the interactive console after the image")
+    print("       --no-stay: with --box/--hw-test/--nrflink leave after the flash; with")
+    print("                  --ota on GBox use the timed log window")
     print("       --echo / --no-echo: force or suppress the local echo;")
     print("                 a ttyACM target (the box) defaults to no local echo")
     print(f"       default car firmware: {_default_firmware()}")
     print(f"       default box firmware: {_default_gbox_firmware()}")
     print(f"       default hw-test firmware: {_default_hwtest_firmware()}")
+    print(f"       default NrfLink firmware: {_default_nrflink_firmware()}")
     print(f"       default port: {LINK_PORT_DEFAULT}")
+    print(f"       default NrfLink port: {NRFLINK_PORT_DEFAULT}")
 
 
 def _main(argv):
@@ -869,11 +998,15 @@ def _main(argv):
         return 0
 
     ota = "--ota" in argv
+    nrflink = "--nrflink" in argv
     hw_test = "--hw-test" in argv
     box = "--box" in argv or "--dfu" in argv or hw_test
     slow = "--slow" in argv
-    if ota and box:
-        print("[link] --ota flashes the car, --box/--hw-test flashes a board: pick one")
+    if ota and (box or nrflink):
+        print("[link] --ota flashes the car, --box/--hw-test/--nrflink flashes a board: pick one")
+        return 1
+    if nrflink and box:
+        print("[link] --nrflink flashes the NrfLink, --box/--hw-test flashes the STM32: pick one")
         return 1
 
     port = None
@@ -907,13 +1040,24 @@ def _main(argv):
         echo = False
 
     if import_file:
-        if ota or box:
+        if ota or box or nrflink:
             print("[link] --import works alone: it only writes the bench flash")
             return 1
         port = port or _resolve_port()
         if port is None:
             return 1
         return _import_campaign(port, import_file)
+
+    if nrflink:
+        if explicit:
+            print("[link] --nrflink uploads the PlatformIO build; no firmware path is taken")
+            return 1
+        port = port or NRFLINK_PORT_DEFAULT
+        code = _flash_nrflink(port, "--no-build" not in argv)
+        if code != 0:
+            return code
+        return _attach_after_flash(port, "nrflink", no_stay, echo, "--logs" in argv,
+                                   log_seconds, False, "--no-build" not in argv, slow)
 
     if box:
         if hw_test:
@@ -938,7 +1082,16 @@ def _main(argv):
         else:
             port = port or "(already in DFU)"
 
-        return _flash_box_mode(port, firmware, build, build_function, slow)
+        code = _flash_box_mode(port, firmware, build, build_function, slow)
+        if code != 0:
+            return code
+        if not no_stay and port.startswith("("):
+            port = _resolve_port()
+            if port is None:
+                return 1
+        label = "hw-test" if hw_test else "box"
+        return _attach_after_flash(port, label, no_stay, echo, "--logs" in argv, log_seconds,
+                                   _is_box_port(port), build, slow)
 
     port = port or _resolve_port()
     if port is None:
@@ -998,11 +1151,29 @@ def _main(argv):
         print(f"[link] Could not open {port}: {error}")
         return 1
 
-    # A terminal can take the tool over directly, which is what an operator
-    # wants after a flash: no second program, and no port to fight over. An
-    # explicit --logs asks for the timed window instead
-    stay = (not no_stay and "--logs" not in argv and sys.stdin.isatty() and
-            sys.stdout.isatty())
+    try:
+        welcome = _identify_relay(fd)
+    except OSError as error:
+        os.close(fd)
+        print(f"[link] Could not identify the relay on {port}: {error}")
+        return 1
+
+    if welcome is not None:
+        name, build, revision, wire = welcome
+        print(f"[link] Relay: {name} firmware build {build} ({revision}), "
+              f"wire protocol v{wire}", flush=True)
+        relay_is_box = name == "GBox"
+    else:
+        relay_is_box = _is_box_port(port)
+        print("[link] Relay did not answer the identity probe; using port type fallback",
+              flush=True)
+
+    # GBox keeps its shell on the console after the OTA; NrfLink listens for
+    # the car's boot lines for a timed window instead. --stay and --no-stay
+    # override the default choice.
+    stay = ("--logs" not in argv and
+            ("--stay" in argv or (relay_is_box and not no_stay)) and
+            sys.stdin.isatty() and sys.stdout.isatty())
 
     try:
         code = _stream(fd, payload)

@@ -7,10 +7,13 @@
 
 #ifdef TEST_ADS1115
 
+static void shell_print_version();
+
 /* The key list, shown on demand by '?'. Short and grouped: the boot only
  * prints a hint and the prompt, so the console stays readable */
 void shell_print_usb_help()
 {
+    shell_print_version();
     Serial.println("   hw-test applications");
     Serial.println("   h health cycle | s scan | m live monitor | f frozen monitor");
     Serial.println("   T tune | V validate | i summary | F forget | j jump");
@@ -57,7 +60,7 @@ void shell_delay_with_usb(uint32_t totalMs)
  * the build that is really there, not the one in the editor */
 static void shell_print_version()
 {
-    Serial.print("   hw-test build ");
+    Serial.print("   hw-test firmware build ");
     Serial.print(FW_VERSION);
     Serial.print(" (");
     Serial.print(FW_BUILD);
