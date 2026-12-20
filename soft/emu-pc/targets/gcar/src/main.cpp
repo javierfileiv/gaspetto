@@ -19,6 +19,7 @@
 #include "WireVersion.h"
 #include "config_radio.h"
 #include "dfu_bootloader.h"
+#include "pin_definitions.h"
 
 #include <cstdint>
 
@@ -122,6 +123,8 @@ void enter_low_power_mode()
 void setup()
 {
     Serial.begin(115200);
+    pinMode(PIN_LED, OUTPUT);
+    digitalWrite(PIN_LED, HIGH); /* BlackPill LED is active-low: dark until an OTA pulse */
 #ifdef GASPETTO_LOG_OVER_NRF24
     /* Logs ride the normal channel, tagged: the destination and the
      * restore address are both the writing pipe (_box_), so the pipe
@@ -177,6 +180,7 @@ void setup()
 void loop()
 {
     gcar.work();
+    otaReceiver.service();
     /* One queued log fragment per pass: the diagnostic stream is spread out
      * so the acknowledged traffic keeps the channel */
     Log::service();

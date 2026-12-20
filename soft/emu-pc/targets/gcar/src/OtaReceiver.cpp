@@ -8,6 +8,7 @@
 #include "PacketTag.h"
 #include "RadioController.h"
 #include "RecordStore.h"
+#include "pin_definitions.h"
 
 #include <Arduino.h>
 
@@ -16,6 +17,7 @@ namespace
 /* The radio gives up on a missing hardware acknowledgement after about twenty
  * milliseconds, so three tries stay well inside the sender's own timeout */
 constexpr uint8_t kAnswerAttempts = 3;
+constexpr uint32_t kProgressBlinkMs = 100;
 
 uint32_t readLe32(const uint8_t *at)
 {
@@ -84,6 +86,8 @@ void OtaReceiver::handleBegin(const OtaPacket &packet)
     _crc = crc;
     _expected = 0;
     _active = true;
+    _nextProgressPercent = 10;
+    clearProgressLed();
     respond(OtaKind::Ack, kOtaBeginAck, OtaErrorCode::None);
 }
 
@@ -106,6 +110,7 @@ void OtaReceiver::handleData(const OtaPacket &packet)
          * session cannot produce a valid image and the sender has to restart */
         LOGLN(F("OTA: sequence gap"));
         _active = false;
+        clearProgressLed();
         respond(OtaKind::Error, _expected, OtaErrorCode::SequenceGap);
         return;
     }
@@ -123,11 +128,34 @@ void OtaReceiver::handleData(const OtaPacket &packet)
     if (!ok) {
         LOGLN(F("OTA: data write failed"));
         _active = false;
+        clearProgressLed();
         respond(OtaKind::Error, packet.seq, OtaErrorCode::FlashFailure);
         return;
     }
 
     ++_expected;
+    const uint32_t loaded = static_cast<uint32_t>(_expected) * kOtaPayload;
+    const uint32_t clamped = loaded > _length ? _length : loaded;
+    const uint8_t percent = static_cast<uint8_t>((clamped * 100U) / _length);
+    if ((_nextProgressPercent <= 90U) && (percent >= _nextProgressPercent)) {
+        _nextProgressPercent = static_cast<uint8_t>(((percent / 10U) + 1U) * 10U);
+        digitalWrite(PIN_LED, LOW);
+        _ledOn = true;
+        _ledOffAtMs = millis() + kProgressBlinkMs;
+    }
+}
+
+void OtaReceiver::clearProgressLed()
+{
+    digitalWrite(PIN_LED, HIGH);
+    _ledOn = false;
+}
+
+void OtaReceiver::service()
+{
+    if (_ledOn && static_cast<int32_t>(millis() - _ledOffAtMs) >= 0) {
+        clearProgressLed();
+    }
 }
 
 void OtaReceiver::handleEnd(const OtaPacket &packet)
@@ -140,6 +168,7 @@ void OtaReceiver::handleEnd(const OtaPacket &packet)
 
     const uint16_t total = static_cast<uint16_t>((_length + kOtaPayload - 1) / kOtaPayload);
     if (_expected != total) {
+        clearProgressLed();
         respond(OtaKind::Error, _expected, OtaErrorCode::SequenceGap);
         return;
     }
@@ -148,6 +177,7 @@ void OtaReceiver::handleEnd(const OtaPacket &packet)
     if (actual != _crc) {
         LOGLN(F("OTA: CRC mismatch"));
         _active = false;
+        clearProgressLed();
         respond(OtaKind::Error, 0, OtaErrorCode::CrcMismatch);
         return;
     }
@@ -166,6 +196,7 @@ void OtaReceiver::handleEnd(const OtaPacket &packet)
 
     if (!written) {
         _active = false;
+        clearProgressLed();
         respond(OtaKind::Error, 0, OtaErrorCode::FlashFailure);
         return;
     }
@@ -173,6 +204,7 @@ void OtaReceiver::handleEnd(const OtaPacket &packet)
     LOGLN(F("OTA: image accepted, restarting"));
 
     _active = false;
+    clearProgressLed();
     respond(OtaKind::Ack, packet.seq, OtaErrorCode::None);
 
 #ifdef ARDUINO
