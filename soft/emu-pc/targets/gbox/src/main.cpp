@@ -30,7 +30,10 @@
 extern Event getEmulatedEvent(void);
 #endif
 
-RF24 radio(NRF24_CE, NRF24_CSN);
+/* 1 MHz, not the library's 10 MHz default: the 32-byte FIFO bursts became
+ * unreliable once the cover and its wiring were mounted, and the bench already
+ * runs its nRF24 at this speed for the same reason */
+RF24 radio(NRF24_CE, NRF24_CSN, 1000000UL);
 
 /* Counted in the button interrupt and printed by the loop: Serial is far too
  * slow and blocking to be called from an ISR, but the count still says
