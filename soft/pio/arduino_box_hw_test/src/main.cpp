@@ -49,7 +49,7 @@ void setup()
     digitalWrite(PIN_LED, HIGH); /* active-low: dark until the first blink */
 
     /* --- MOSFETs Configuration (Active-Low Logic) --- */
-    /* IMPORTANT: PB14 must be OPEN DRAIN to safely handle 5V! */
+    /* IMPORTANT: PB1 (5V LED rail gate) must be OPEN DRAIN to handle 5V */
     pinMode(PIN_MOSFET_5V_LEDS, OUTPUT_OPEN_DRAIN);
     pinMode(PIN_MOSFET_3V3_SENSORS, OUTPUT_OPEN_DRAIN);
 

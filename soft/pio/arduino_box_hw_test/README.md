@@ -375,7 +375,7 @@ path without a scanned board and is harmless whatever the car is doing.
 - **I2C buses**: four ADS1115 on hardware I2C1 (PB6/PB7), one on bit-banged I2C3 (PB4/PA8) — the I2C3 bus needs bit-bang recovery when it hangs
 - **Slot wiring**: slots 1-4 on the 0x4B module (ADDR→SCL), 5-8 on 0x48 (ADDR→GND), 9-12 on 0x4A (ADDR→SDA), 13-16 on 0x49 (ADDR→VCC), 17-20 on I2C3 0x4A (ADDR→SDA)
 - **LED**: 3-APA106 chain (data on PB8), powered from the 5V rail
-- **Rails**: 5V LED rail (PB14) and 3V3 sensor rail (PB15), each driven through an open-drain MOSFET gate (LOW = ON)
+- **Rails**: 5V LED rail (PB1) and 3V3 sensor rail (PB0), each driven through an open-drain MOSFET gate (LOW = ON)
 - **Radio**: NRF24L01 as in production
 - **Board LED** (PC13): heartbeat while idle
 

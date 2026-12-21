@@ -433,7 +433,7 @@ void GBox::configurePins()
     pinMode(PIN_MOSFET_5V_LEDS, OUTPUT_OPEN_DRAIN);
     digitalWrite(PIN_MOSFET_5V_LEDS, HIGH);
 
-    pinMode(PIN_MOSFET_3V3_SENSORS, OUTPUT);
+    pinMode(PIN_MOSFET_3V3_SENSORS, OUTPUT_OPEN_DRAIN);
     digitalWrite(PIN_MOSFET_3V3_SENSORS, HIGH);
 
     pinMode(PIN_LED_DATA, OUTPUT);
@@ -452,7 +452,7 @@ void GBox::setSensorRailEnabled(bool enabled)
 void GBox::setLedRailEnabled(bool enabled)
 {
     digitalWrite(PIN_MOSFET_5V_LEDS, enabled ? LOW : HIGH);
-    LOG(enabled ? "5V LED rail ON (PB14 pulled low)" : "5V LED rail OFF (PB14 released)");
+    LOG(enabled ? "5V LED rail ON (PB1 pulled low)" : "5V LED rail OFF (PB1 released)");
     LOGLN();
 }
 
