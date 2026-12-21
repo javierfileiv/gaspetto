@@ -13,7 +13,7 @@ constexpr uint16_t LED_STRIP_COUNT = static_cast<uint16_t>(BOX_LED_COUNT);
 /* Full scale is harsh on a desk; a project may override it with
  * -D LED_STRIP_BRIGHTNESS=n */
 #ifndef LED_STRIP_BRIGHTNESS
-#define LED_STRIP_BRIGHTNESS 80
+#define LED_STRIP_BRIGHTNESS 45
 #endif
 
 void led_strip_begin();
