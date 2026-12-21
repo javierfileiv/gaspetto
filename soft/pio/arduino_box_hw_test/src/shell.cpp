@@ -450,6 +450,10 @@ void shell_handle_usb_commands()
         case 'd':
         case 'D':
             Serial.println("   DFU: reflash or power-cycle to exit");
+            leds_blackout();
+            digitalWrite(PIN_MOSFET_5V_LEDS, HIGH);
+            digitalWrite(PIN_MOSFET_3V3_SENSORS, HIGH);
+            sensor_rail_on = false;
             enterDfuBootloader();
             break;
         case 'R':

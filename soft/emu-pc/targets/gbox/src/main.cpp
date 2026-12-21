@@ -199,6 +199,7 @@ void handleUsbMaintenanceCommands()
                 if (commandEqualsIgnoreCase(command, "dfu") ||
                     commandEqualsIgnoreCase(command, "d")) {
                     LOGLN("Entering STM32 DFU bootloader...");
+                    gbox.prepareForDfu();
                     enterDfuBootloader();
                 } else if (commandEqualsIgnoreCase(command, "ver") ||
                            commandEqualsIgnoreCase(command, "version") ||

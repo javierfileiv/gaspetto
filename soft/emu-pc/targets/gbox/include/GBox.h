@@ -91,6 +91,9 @@ public:
         return programRunning_;
     }
     bool sendClearQueueCommand();
+    /* Black out the strip and release both rails before jumping to the ROM
+     * bootloader, whose hand-over does not reset the GPIO configuration */
+    void prepareForDfu();
     bool isCurrentlyScanning() const;
     void startScanning();
     void interruptScanning();

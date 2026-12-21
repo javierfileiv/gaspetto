@@ -983,11 +983,16 @@ void GBox::serviceStatus()
     led_strip_show();
 }
 
-void GBox::prepareForStop()
+void GBox::prepareForDfu()
 {
     blackoutLeds();
     setLedRailEnabled(false);
     setSensorRailEnabled(false);
+}
+
+void GBox::prepareForStop()
+{
+    prepareForDfu();
     LOGLN("GBox: STOP mode armed.");
 }
 
