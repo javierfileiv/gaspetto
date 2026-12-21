@@ -127,6 +127,9 @@ private:
     /* True from the moment the program is acknowledged to the car's
      * ProgramDone notice: the yellow blink runs meanwhile */
     bool programRunning_;
+    /* True after the car reports the end, so the green completion frame stays
+     * lit as feedback until the next scan or program */
+    bool programDone_;
     uint32_t programAnimMs_;
     uint32_t programStartedMs_;
     uint8_t programAnimStep_;

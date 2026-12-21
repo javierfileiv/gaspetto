@@ -118,6 +118,8 @@ constexpr uint32_t kScanAnimationStepMs = 120;
  * - empty board: the bottom pixel blinks amber twice, then holds amber
  * - RF send failed: the middle pixel blinks red three times, then holds red
  *   with the bottom pixel green
+ * - program done: two green pulses on all three, then holds green until the
+ *   next scan or program as the player's completion feedback
  * Terminal states hold their pattern ~3s, then the box goes back to idle and
  * the rail keeps the button LED lit
  *
@@ -187,6 +189,7 @@ GBox::GBox(Context &ctx)
         , lastScan{}
         , initialized_(false)
         , programRunning_(false)
+        , programDone_(false)
         , programAnimMs_(0)
         , programStartedMs_(0)
         , programAnimStep_(0)
@@ -470,6 +473,7 @@ void GBox::delayMs(int ms) const
 
 void GBox::startScanAnimation()
 {
+    programDone_ = false;
     setLedRailEnabled(true);
     delayMs(50);
 
@@ -584,11 +588,13 @@ void GBox::runRfErrorAnimation()
 void GBox::runProgramDoneAnimation()
 {
     programRunning_ = false;
+    programDone_ = true;
     setLedRailEnabled(true);
     delayMs(50);
 
     /* Two green pulses, then hold: the car finished the batch it was given.
-     * Unlike the acknowledgement, this is the real end of the program */
+     * Unlike the acknowledgement, this is the real end of the program, and
+     * the held frame stays lit until the next scan or program */
     for (int pulse = 0; pulse < 2; ++pulse) {
         led_strip_fill(0, 0, 0);
         for (uint16_t i = 0; i < LED_STRIP_COUNT; ++i) {
@@ -604,7 +610,6 @@ void GBox::runProgramDoneAnimation()
     }
     led_strip_show();
     delayMs(1500);
-    blackoutLeds();
 }
 
 bool GBox::scanSlots()
@@ -875,6 +880,7 @@ bool GBox::sendProgram(const ProgramPacket &program)
         programAnimMs_ = millis();
         programAnimStep_ = 0;
     }
+    programDone_ = false;
 
     programRunning_ = true;
     return true;
@@ -974,9 +980,11 @@ void GBox::serviceStatus()
         led_strip_set(kLedLink, 140, 0, 0);
     }
 
-    /* Top pixel: the program animation owns it while the car works, so only
-     * clear it once the run is over */
-    if (!programRunning_) {
+    /* Top pixel: the program animation owns it while the car works, and the
+     * held green frame keeps the completion feedback after the end notice */
+    if (programDone_) {
+        led_strip_set(kLedCar, 0, 60, 0);
+    } else if (!programRunning_) {
         led_strip_set(kLedCar, 0, 0, 0);
     }
 
