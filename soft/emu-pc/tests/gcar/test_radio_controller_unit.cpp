@@ -455,6 +455,14 @@ TEST_F(RadioControllerUnitTest, InitReturnsEarlyWhenRadioBeginFails)
     EXPECT_CALL(rf, _startListening()).Times(0);
 
     controller.init();
+
+    /* A dead radio must not be polled: an all-zero SPI status reads as a
+     * permanent packet stream, and sends have nowhere to go */
+    EXPECT_CALL(rf, _available(_)).Times(0);
+    controller.processRadio();
+    uint8_t payload[sizeof(CommandPacket)] = {};
+    EXPECT_FALSE(controller.sendBuffer(payload, sizeof(payload)));
+    EXPECT_FALSE(controller.isChipConnected());
 }
 
 TEST_F(RadioControllerUnitTest, InvalidCommandPacketCountIsIgnored)

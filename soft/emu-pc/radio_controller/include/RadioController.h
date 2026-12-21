@@ -133,6 +133,7 @@ private:
     const char *logPeerPrefix = nullptr;
     bool otaWarningShown = false;
     bool radioQuiet = false;
+    bool radioUnavailable = false;
     uint8_t logLine[64];
     uint8_t logLineLen;
     uint32_t versionLastMs = 0;

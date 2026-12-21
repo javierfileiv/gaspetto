@@ -58,9 +58,11 @@ void RadioController::init()
     }
     LOGLN();
     if (!_radio.begin()) {
+        radioUnavailable = true;
         LOGLN(F("radio hardware is not responding!!"));
         return;
     }
+    radioUnavailable = false;
 #ifdef ARDUINO
     /* A module can come back from a test with the continuous-carrier bits set,
      * and it keeps RF_SETUP across MCU resets because its supply never drops.
@@ -110,8 +112,10 @@ void RadioController::processRadio()
     uint8_t buffer[sizeof(CommandPacket)];
     uint8_t pipe;
 
-    /* Quiet: the chip is out of RX mode and nothing must be read from it */
-    if (radioQuiet) {
+    /* Quiet: the chip is out of RX mode and nothing must be read from it. A
+     * radio that failed begin() must not be polled either: a dead SPI bus
+     * reads FIFO_STATUS as zero and would look like an endless packet stream */
+    if (radioQuiet || radioUnavailable) {
         return;
     }
 
@@ -333,7 +337,10 @@ bool RadioController::sendBuffer(const void *data, uint8_t len)
 
     /* Quiet: a program or a log must not go out while the radio is handed to
      * another link. Refusing here also keeps the chip from loading a payload
-     * it cannot transmit */
+     * it cannot transmit. An unavailable radio cannot take a payload at all */
+    if (radioUnavailable) {
+        return false;
+    }
     if (radioQuiet) {
         LOGLN(F("RadioController: radio is idle, send refused"));
         return false;
@@ -360,6 +367,9 @@ bool RadioController::sendBuffer(const void *data, uint8_t len)
 
 bool RadioController::isChipConnected()
 {
+    if (radioUnavailable) {
+        return false;
+    }
     return _radio.isChipConnected();
 }
 
@@ -403,6 +413,10 @@ void RadioController::setQuiet(bool quiet)
         return;
     }
     radioQuiet = quiet;
+
+    if (radioUnavailable) {
+        return;
+    }
 
     /* RX is where the chip answers a packet with its acknowledge: leaving that
      * mode is what makes it silent, and sendBuffer() refuses the other
