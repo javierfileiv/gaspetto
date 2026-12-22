@@ -10,6 +10,7 @@ the radio or through its direct USB DFU, and the box or bench over USB DFU.
 ./tools/gaspetto_link.py --port /dev/ttyUSB0  # NrfLink console
 ./tools/gaspetto_link.py --ota                # car firmware over the radio
 ./tools/gaspetto_link.py --gcar               # car firmware over direct USB DFU
+./tools/gaspetto_link.py --car-swd --boot     # car bootloader + app over SWD
 ./tools/gaspetto_link.py --box                # box firmware over USB DFU
 ./tools/gaspetto_link.py --hw-test            # bench firmware over USB DFU
 ./tools/gaspetto_link.py --nrflink            # NrfLink firmware over USB serial
@@ -147,6 +148,36 @@ boot the new firmware.
 as-is without rebuilding. `--slow` passes `dfu-util -t 512` to both uploads.
 `GCAR_NRF_PORT` overrides the NrfLink port when no `--port` is given.
 
+## Car firmware over SWD (`--car-swd`)
+
+`--car-swd` rebuilds `GCar_pio` and flashes the ELF directly through a Black
+Magic Probe, without depending on PlatformIO's `upload_protocol` or
+`debug_port` settings. It writes the application at `0x08008000`, reads the
+application flash back to compute its exact length and CRC32, then writes the
+16-byte validation record at `0x08004000` through the same SWD flash path.
+With `--boot`, it also rebuilds and flashes `GCar_boot` at `0x08000000` before
+the application, for a first flash or recovery on a board whose BOOT0 button
+is unavailable.
+
+```bash
+./tools/gaspetto_link.py --car-swd --boot
+./tools/gaspetto_link.py --car-swd
+./tools/gaspetto_link.py --car-swd --no-build
+./tools/gaspetto_link.py --car-swd --port /dev/ttyACM1
+```
+
+The probe's GDB port is found automatically from the single
+`/dev/serial/by-id/usb-Black_Magic_Debug*-if00` entry; `--port` overrides it
+when several probes are connected. With `--car-swd`, `--port` designates the
+probe GDB port, not a relay or box serial port. `--no-build` uses the existing
+`GCar_pio` ELF, and with `--boot` the existing `GCar_boot` ELF too. An explicit
+firmware path is not accepted in this mode.
+
+This mode requires `arm-none-eabi-gdb`, `arm-none-eabi-as` and
+`arm-none-eabi-ld` from the ARM GNU toolchain. After the record is written it
+resets the target; the bootloader should stop blinking PC13 and start the
+application.
+
 ## Box firmware over USB (`--box`)
 
 The box is its own relay, but it also has a USB CDC shell. `--box` (alias
@@ -241,6 +272,8 @@ drives the binary produced by the project.
   step in `--ota`, `--box`, `--hw-test` and `--gcar`; `--no-build` and an
   explicit firmware path do not need a rebuild in the DFU/OTA modes.
 - `dfu-util` for `--box`, `--hw-test` and `--gcar`.
+- A Black Magic Probe and the ARM GNU toolchain (`arm-none-eabi-gdb`,
+  `arm-none-eabi-as`, `arm-none-eabi-ld`) for `--car-swd`.
 - The relay firmware on the port for `--ota`, and a car that is powered and in
   radio range.
 - The box and the car must run the same wire protocol version; the link

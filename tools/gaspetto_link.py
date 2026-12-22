@@ -14,6 +14,9 @@ Three modes:
     command enters DFU on both shells.
   - --gcar (or --car): rebuild the car firmware and flash it through its
     direct USB DFU, writing the application and its validation record.
+  - --car-swd: rebuild the car firmware and flash it over SWD with a Black
+    Magic Probe, writing the application and validation record; --boot also
+    flashes GCar_boot first.
   - --nrflink: rebuild the NrfLink firmware and upload it over its USB
     serial port (the Uno's Arduino bootloader), using the by-id port by
     default.
@@ -74,10 +77,12 @@ LINK_PORT_ENV = "GASPETTO_LINK_PORT"
 LEGACY_PORT_ENV = "GCAR_NRF_PORT"
 LINK_PORT_DEFAULT = "/dev/serial/by-id/usb-STMicroelectronics_BLACKPILL_F411CE_CDC_in_FS_Mode_337533823134-if00"
 GCAR_ENV = "gcar"
+GCAR_BOOT_ENV = "gcar_boot"
 GBOX_ENV = "blackpill_f411ce"
 HWTEST_ENV = "arduino_box_hw_test"
 NRFLINK_ENV = "nrflink"
 NRFLINK_PORT_DEFAULT = "/dev/serial/by-id/usb-1a86_USB_Serial-if00-port0"
+PROBE_BY_ID_GLOB = "/dev/serial/by-id/usb-Black_Magic_Debug*-if00"
 # The box jumps to the STM32 ROM bootloader and re-enumerates as this device;
 # the application lives at the start of the flash, under the ROM's own layout
 DFU_VID = "0483"
@@ -95,6 +100,9 @@ DFU_SLOW_TRANSFER_SIZE = 512
 # checks before jumping
 GCAR_APP_ADDRESS = "0x08008000"
 GCAR_META_ADDRESS = "0x08004000"
+GCAR_APP_BASE = 0x08008000
+GCAR_RECORD_BASE = 0x08004000
+GCAR_APP_LIMIT = 0x08020000
 NRFLINK_BOOT_WAIT = 2.0
 # All three shells answer '?' with their identity line: the same probe works
 # whether the relay is a GBox, an NrfLink on an Uno or an NrfLink on a CDC
@@ -112,6 +120,10 @@ def _gcar_project():
     return os.path.join(_root(), "soft", "pio", "GCar_pio")
 
 
+def _gcar_boot_project():
+    return os.path.join(_root(), "soft", "pio", "GCar_boot")
+
+
 def _gbox_project():
     return os.path.join(_root(), "soft", "pio", "GBox_pio")
 
@@ -126,6 +138,15 @@ def _nrflink_project():
 
 def _default_firmware():
     return os.path.join(_gcar_project(), ".pio", "build", GCAR_ENV, "firmware.bin")
+
+
+def _default_car_elf():
+    return os.path.join(_gcar_project(), ".pio", "build", GCAR_ENV, "firmware.elf")
+
+
+def _default_boot_elf():
+    return os.path.join(_gcar_boot_project(), ".pio", "build", GCAR_BOOT_ENV,
+                        "firmware.elf")
 
 
 def _default_gbox_firmware():
@@ -176,6 +197,238 @@ def _build_gbox():
 
 def _build_hwtest():
     return _build_project(_hwtest_project(), HWTEST_ENV, "hw-test", _default_hwtest_firmware())
+
+
+def _arm_tool(name):
+    path = shutil.which(name)
+    if path:
+        return path
+    pattern = os.path.expanduser(
+        f"~/.platformio/packages/toolchain-gccarmnoneeabi*/bin/{name}")
+    candidates = sorted(glob.glob(pattern))
+    if candidates:
+        return candidates[0]
+    print(f"[gcar-swd] {name} not found")
+    return None
+
+
+def _resolve_probe_port(port):
+    if port:
+        if not os.path.exists(port):
+            print(f"[gcar-swd] Probe port missing: {port}")
+            return None
+        return port
+
+    candidates = sorted(glob.glob(PROBE_BY_ID_GLOB))
+    if len(candidates) == 1:
+        return candidates[0]
+    if not candidates:
+        print("[gcar-swd] No Black Magic Probe GDB port found")
+        for candidate in sorted(glob.glob("/dev/serial/by-id/*")):
+            print(f"[gcar-swd]   {candidate}")
+        print("[gcar-swd] Connect the probe or pass --port <port>")
+        return None
+
+    print("[gcar-swd] Several Black Magic Probes found; pass --port <port>:")
+    for candidate in candidates:
+        print(f"[gcar-swd]   {candidate}")
+    return None
+
+
+def _run_probe_gdb(gdb, probe, commands, verbose, executable=None):
+    cmd = [
+        gdb,
+        "-nx",
+        "--batch",
+        "-ex", "set pagination off",
+        "-ex", "set confirm off",
+    ]
+    if executable is not None:
+        cmd.extend(["-ex", f"file {executable}"])
+    cmd.extend([
+        "-ex", f"target extended-remote {probe}",
+        "-ex", "monitor swdp_scan",
+        "-ex", "attach 1",
+    ])
+    for command in commands:
+        cmd.extend(["-ex", command])
+
+    if verbose:
+        return subprocess.call(cmd)
+
+    result = subprocess.run(cmd, text=True, capture_output=True)
+    if result.returncode != 0:
+        sys.stdout.write(result.stdout)
+        sys.stdout.flush()
+        sys.stderr.write(result.stderr)
+        sys.stderr.flush()
+    return result.returncode
+
+
+def _car_app_end(elf):
+    """End address of the application image in flash, from its ELF segments"""
+    with open(elf, "rb") as handle:
+        data = handle.read()
+
+    if len(data) < 52 or data[:4] != b"\x7fELF" or data[4] != 1 or data[5] != 1:
+        print(f"[gcar-swd] Not an ELF32 little-endian file: {elf}")
+        return None
+
+    phoff = struct.unpack_from("<I", data, 28)[0]
+    phentsize = struct.unpack_from("<H", data, 42)[0]
+    phnum = struct.unpack_from("<H", data, 44)[0]
+    if phentsize < 32:
+        print(f"[gcar-swd] Invalid program header size in {elf}")
+        return None
+
+    end = None
+    for index in range(phnum):
+        offset = phoff + index * phentsize
+        if offset + 32 > len(data):
+            print(f"[gcar-swd] Truncated program headers in {elf}")
+            return None
+        p_type, _, _, p_paddr, p_filesz = struct.unpack_from("<IIIII", data, offset)
+        if p_type != 1 or p_filesz == 0:
+            continue
+        if not (GCAR_APP_BASE <= p_paddr < GCAR_APP_LIMIT):
+            continue
+        candidate = p_paddr + p_filesz
+        if end is None or candidate > end:
+            end = candidate
+
+    if end is None or end <= GCAR_APP_BASE or end > GCAR_APP_LIMIT:
+        print(f"[gcar-swd] No application flash segments in {elf}")
+        return None
+    return end
+
+
+def _write_record_elf(directory, record):
+    as_tool = _arm_tool("arm-none-eabi-as")
+    ld_tool = _arm_tool("arm-none-eabi-ld")
+    if as_tool is None or ld_tool is None:
+        return None
+
+    source_path = os.path.join(directory, "record.s")
+    object_path = os.path.join(directory, "record.o")
+    script_path = os.path.join(directory, "record.ld")
+    elf_path = os.path.join(directory, "record.elf")
+
+    lines = ['.section .record,"a",%progbits']
+    for offset in range(0, len(record), 8):
+        chunk = record[offset:offset + 8]
+        lines.append(".byte " + ", ".join(f"0x{value:02x}" for value in chunk))
+    with open(source_path, "w", encoding="utf-8") as handle:
+        handle.write("\n".join(lines) + "\n")
+    with open(script_path, "w", encoding="utf-8") as handle:
+        handle.write(
+            "SECTIONS\n{\n"
+            f"    . = 0x{GCAR_RECORD_BASE:08x};\n"
+            "    .record : { *(.record) }\n"
+            "}\n"
+        )
+
+    for cmd, label in (([as_tool, source_path, "-o", object_path], "assembler"),
+                       ([ld_tool, "-T", script_path, object_path, "-o", elf_path],
+                        "linker")):
+        result = subprocess.run(cmd, text=True, capture_output=True)
+        if result.returncode != 0:
+            print(f"[gcar-swd] ARM {label} failed")
+            if result.stdout:
+                sys.stdout.write(result.stdout)
+            if result.stderr:
+                sys.stderr.write(result.stderr)
+            return None
+    return elf_path
+
+
+def _flash_gcar_swd(port, build, with_boot):
+    gdb = _arm_tool("arm-none-eabi-gdb")
+    if gdb is None:
+        return 1
+    probe = _resolve_probe_port(port)
+    if probe is None:
+        return 1
+
+    boot_elf = _default_boot_elf()
+    app_elf = _default_car_elf()
+
+    if build:
+        if with_boot:
+            code = _build_project(_gcar_boot_project(), GCAR_BOOT_ENV,
+                                  "car bootloader", boot_elf)
+            if code != 0:
+                return code
+        code = _build_project(_gcar_project(), GCAR_ENV, "car", app_elf)
+        if code != 0:
+            return code
+
+    if with_boot and not os.path.exists(boot_elf):
+        print(f"[gcar-swd] No bootloader ELF at {boot_elf}")
+        return 1
+    if not os.path.exists(app_elf):
+        print(f"[gcar-swd] No application ELF at {app_elf}")
+        return 1
+
+    app_end = _car_app_end(app_elf)
+    if app_end is None:
+        return 1
+
+    print(f"[gcar-swd] Probe: {probe}", flush=True)
+    targets = []
+    if with_boot:
+        targets.append(("bootloader", boot_elf))
+    targets.append(("application", app_elf))
+
+    for label, elf in targets:
+        print(f"[gcar-swd] Flashing the {label} ...", flush=True)
+        code = _run_probe_gdb(
+            gdb, probe,
+            ["load", "compare-sections", "kill"], True, executable=elf)
+        if code != 0:
+            print(f"[gcar-swd] GDB failed while flashing the {label} (exit {code})")
+            return code
+
+    temp_dir = tempfile.mkdtemp(prefix="gcar_swd_")
+    try:
+        dump_path = os.path.join(temp_dir, "application.bin")
+        start = f"0x{GCAR_APP_BASE:08x}"
+        end = f"0x{app_end:08x}"
+        print("[gcar-swd] Reading back the application ...", flush=True)
+        code = _run_probe_gdb(
+            gdb, probe,
+            [f"dump binary memory {dump_path} {start} {end}", "kill"], False)
+        if code != 0:
+            print(f"[gcar-swd] GDB failed while reading back the application (exit {code})")
+            return code
+        if not os.path.exists(dump_path):
+            print("[gcar-swd] GDB did not produce the application readback")
+            return 1
+        with open(dump_path, "rb") as handle:
+            payload = handle.read()
+        if len(payload) != app_end - GCAR_APP_BASE:
+            print(f"[gcar-swd] Unexpected readback size {len(payload)}")
+            return 1
+
+        crc = zlib.crc32(payload) & 0xFFFFFFFF
+        record = struct.pack("<4sHHII", b"GCAR", 1, 0, len(payload), crc)
+        record_elf = _write_record_elf(temp_dir, record)
+        if record_elf is None:
+            return 1
+
+        print(f"[gcar-swd] Application: {len(payload)} bytes, CRC32 0x{crc:08X}",
+              flush=True)
+        print("[gcar-swd] Writing the validation record ...", flush=True)
+        code = _run_probe_gdb(
+            gdb, probe,
+            ["load", "compare-sections", "kill"], True, executable=record_elf)
+        if code != 0:
+            print(f"[gcar-swd] GDB failed while writing the record (exit {code})")
+            return code
+    finally:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+
+    print("[gcar-swd] Flash complete.", flush=True)
+    return 0
 
 
 def _flash_nrflink(port, build):
@@ -1088,9 +1341,9 @@ def _stream(fd, payload):
 
 
 def _usage():
-    print("usage: gaspetto_link.py [--ota | --box | --hw-test | --gcar | --nrflink | --import FILE]")
+    print("usage: gaspetto_link.py [--ota | --box | --hw-test | --gcar | --car-swd | --nrflink | --import FILE]")
     print("                        [--no-build] [--port <port>] [--logs N] [--no-stay]")
-    print("                        [--slow] [--echo|--no-echo] [firmware.bin]")
+    print("                        [--slow] [--boot] [--echo|--no-echo] [firmware.bin]")
     print("       no option: attach to the port like tio, Ctrl-] to leave;")
     print("                  Ctrl-T then b/h flashes GBox or hw_test")
     print("       --ota: rebuild the car firmware, send it, then listen for boot logs")
@@ -1100,12 +1353,15 @@ def _usage():
     print("       --hw-test: same for the arduino_box_hw_test bench firmware")
     print("       --gcar (--car): rebuild and flash the GCar through its direct USB DFU,")
     print("                       writing the application and the validation record")
+    print("       --car-swd: rebuild and flash the GCar over SWD with a Black Magic Probe,")
+    print("                  writing the application and validation record; --boot also")
+    print("                  flashes the bootloader; --port selects the probe GDB port")
     print("       --nrflink: rebuild and flash the NrfLink Uno over its USB serial port,")
     print("                  then attach its console (Ctrl-] to leave)")
     print("       --import FILE: restore a jig campaign block into the bench flash")
     print("       the DFU request is 'D' on both shells")
-    print("       --no-build: with --ota, --box, --hw-test, --gcar, --nrflink or the")
-    print("                   console menu, use the binary already built")
+    print("       --no-build: with --ota, --box, --hw-test, --gcar, --car-swd, --nrflink")
+    print("                   or the console menu, use the binary already built")
     print(f"       --slow: with --box/--hw-test/--gcar or the console flash menu, pass")
     print(f"               dfu-util -t {DFU_SLOW_TRANSFER_SIZE} (smaller USB transfers)")
     print("       --logs N: read the port for N seconds and leave, no hand-off")
@@ -1129,10 +1385,19 @@ def _main(argv):
 
     ota = "--ota" in argv
     nrflink = "--nrflink" in argv
+    car_swd = "--car-swd" in argv
+    with_boot = "--boot" in argv
     gcar = "--gcar" in argv or "--car" in argv
     hw_test = "--hw-test" in argv
     box = "--box" in argv or "--dfu" in argv or hw_test
     slow = "--slow" in argv
+    if with_boot and not car_swd:
+        print("[link] --boot needs --car-swd: it flashes the GCar bootloader over SWD")
+        return 1
+    if car_swd and (ota or box or nrflink or gcar):
+        print("[link] --car-swd flashes the GCar over SWD; pick one mode: --ota, --box, "
+              "--hw-test, --gcar or --nrflink")
+        return 1
     if ota and (box or nrflink or gcar):
         print("[link] --ota flashes the car over radio; pick one mode: --box, --hw-test, "
               "--gcar or --nrflink")
@@ -1176,13 +1441,19 @@ def _main(argv):
         echo = False
 
     if import_file:
-        if ota or box or nrflink or gcar:
+        if ota or box or nrflink or gcar or car_swd:
             print("[link] --import works alone: it only writes the bench flash")
             return 1
         port = port or _resolve_port()
         if port is None:
             return 1
         return _import_campaign(port, import_file)
+
+    if car_swd:
+        if explicit:
+            print("[link] --car-swd flashes the PlatformIO ELFs; no firmware path is taken")
+            return 1
+        return _flash_gcar_swd(port, "--no-build" not in argv, with_boot)
 
     if gcar:
         firmware = _default_firmware()
