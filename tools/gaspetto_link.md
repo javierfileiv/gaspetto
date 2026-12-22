@@ -18,14 +18,16 @@ the radio or through its direct USB DFU, and the box or bench over USB DFU.
 
 ## The port
 
-The default port is the box's CDC device:
+The default port is auto-detected from the box's CDC device:
 
 ```
-/dev/serial/by-id/usb-STMicroelectronics_BLACKPILL_F411CE_CDC_in_FS_Mode_337533823134-if00
+/dev/serial/by-id/usb-STMicroelectronics_BLACKPILL_F411CE_CDC_in_FS_Mode*-if00
 ```
 
-`--port <port>` overrides it. `GASPETTO_LINK_PORT` does the same from the
-environment, and the older `GCAR_NRF_PORT` is still accepted as a fallback. The
+When exactly one BlackPill CDC device is present it is used directly; if
+several are connected, pass `--port <port>`. `--port <port>` also overrides the
+auto-detection for any other device, and `GASPETTO_LINK_PORT` does the same from
+the environment (the older `GCAR_NRF_PORT` is still accepted as a fallback). The
 NrfLink is usually `/dev/ttyUSB0`, the box `/dev/ttyACM0`, but the `by-id` path
 is what survives a replug. `--nrflink` uses the NrfLink's by-id port by
 default:

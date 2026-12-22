@@ -75,7 +75,8 @@ LINK_BOOT_WAIT = 2.0
 LINK_PORT_ENV = "GASPETTO_LINK_PORT"
 # Kept so existing shells and the DFU upload keep working
 LEGACY_PORT_ENV = "GCAR_NRF_PORT"
-LINK_PORT_DEFAULT = "/dev/serial/by-id/usb-STMicroelectronics_BLACKPILL_F411CE_CDC_in_FS_Mode_337533823134-if00"
+LINK_PORT_GLOB = ("/dev/serial/by-id/"
+                  "usb-STMicroelectronics_BLACKPILL_F411CE_CDC_in_FS_Mode*-if00")
 GCAR_ENV = "gcar"
 GCAR_BOOT_ENV = "gcar_boot"
 GBOX_ENV = "blackpill_f411ce"
@@ -905,13 +906,20 @@ def _resolve_port():
     override = os.environ.get(LINK_PORT_ENV) or os.environ.get(LEGACY_PORT_ENV)
     if override:
         return override
-    if os.path.exists(LINK_PORT_DEFAULT):
-        return LINK_PORT_DEFAULT
 
-    print(f"[link] link port missing: {LINK_PORT_DEFAULT}")
+    candidates = sorted(glob.glob(LINK_PORT_GLOB))
+    if len(candidates) == 1:
+        return candidates[0]
+    if len(candidates) > 1:
+        print("[link] Several BlackPill CDC ports found; pass --port <port>:")
+        for candidate in candidates:
+            print(f"[link]   {candidate}")
+        return None
+
+    print("[link] BlackPill CDC port missing")
     for candidate in sorted(glob.glob("/dev/serial/by-id/*")):
         print(f"[link]   {candidate}")
-    print(f"[link] Set {LINK_PORT_ENV}=<port> (or {LEGACY_PORT_ENV}) to point at the relay board")
+    print(f"[link] Set {LINK_PORT_ENV}=<port> (or {LEGACY_PORT_ENV}) or pass --port <port>")
     return None
 
 
@@ -1374,7 +1382,7 @@ def _usage():
     print(f"       default box firmware: {_default_gbox_firmware()}")
     print(f"       default hw-test firmware: {_default_hwtest_firmware()}")
     print(f"       default NrfLink firmware: {_default_nrflink_firmware()}")
-    print(f"       default port: {LINK_PORT_DEFAULT}")
+    print(f"       default port: auto-detected {LINK_PORT_GLOB}")
     print(f"       default NrfLink port: {NRFLINK_PORT_DEFAULT}")
 
 
