@@ -165,6 +165,7 @@ void handleUsbMaintenanceCommands()
         if (rawValue < 0) {
             break;
         }
+        gbox.noteActivity(millis());
 
         /* The OTA script opens with a raw 0x01: hand the port to the relay
          * before line parsing, and let it read the header and the image */

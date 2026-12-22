@@ -9,7 +9,6 @@ void ProcessingState::enter()
     bool isEmpty = false;
     const bool appending = box->isProgramRunning();
 
-    box->restoreFromStop();
     box->setSensorRailEnabled(true);
 
     /* The scan animation belongs to a fresh program. When one is already

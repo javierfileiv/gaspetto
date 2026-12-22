@@ -373,6 +373,27 @@ bool RadioController::isChipConnected()
     return _radio.isChipConnected();
 }
 
+void RadioController::powerDown()
+{
+#ifdef ARDUINO
+    if (!radioUnavailable) {
+        _radio.powerDown();
+    }
+#endif
+}
+
+void RadioController::powerUp()
+{
+#ifdef ARDUINO
+    if (radioUnavailable) {
+        return;
+    }
+    _radio.powerUp();
+    delay(5);
+    _radio.startListening();
+#endif
+}
+
 void RadioController::setOtaHandler(OtaHandler handler)
 {
     otaHandler = handler;

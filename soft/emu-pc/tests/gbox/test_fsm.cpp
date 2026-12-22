@@ -38,6 +38,11 @@ public:
         serviceStatus();
     }
 
+    void serviceSleepNow()
+    {
+        serviceSleep();
+    }
+
     void showHealth(bool ok)
     {
         showHealthStatus(ok);
@@ -480,6 +485,13 @@ ProgramPacket forwardProgram()
     packet.main[0] = static_cast<uint8_t>(CommandId::MOTOR_FORWARD);
     return packet;
 }
+
+int gSleepCalls = 0;
+
+void countSleepCall()
+{
+    ++gSleepCalls;
+}
 } /* namespace */
 
 TEST(GBoxFsmTest, HealthCheckMarksTheSystemOk)
@@ -760,4 +772,61 @@ TEST(GBoxFsmTest, PieceNamesCoverEveryPiece)
     EXPECT_STREQ(rig.box.pieceName(BoxPieceId::TURN_LEFT), "TURN_LEFT");
     EXPECT_STREQ(rig.box.pieceName(BoxPieceId::LOOP_CALL), "LOOP_CALL");
     EXPECT_STREQ(rig.box.pieceName(static_cast<BoxPieceId>(99)), "INVALID");
+}
+
+TEST(GBoxFsmTest, SleepsAfterTenMinutesOfInactivity)
+{
+    BoxTestRig rig;
+
+    gSleepCalls = 0;
+    rig.box.setLowPowerModeCallback(countSleepCall);
+
+    microsCounter.store((GBOX_SLEEP_AFTER_MS - 1UL) * 1000UL);
+    rig.box.serviceSleepNow();
+    EXPECT_EQ(gSleepCalls, 0);
+
+    microsCounter.store(GBOX_SLEEP_AFTER_MS * 1000UL);
+    rig.box.serviceSleepNow();
+    EXPECT_EQ(gSleepCalls, 1);
+
+    microsCounter.store(0);
+}
+
+TEST(GBoxFsmTest, UserActivityRestartsTheInactivityDelay)
+{
+    BoxTestRig rig;
+
+    gSleepCalls = 0;
+    rig.box.setLowPowerModeCallback(countSleepCall);
+
+    microsCounter.store((GBOX_SLEEP_AFTER_MS - 1UL) * 1000UL);
+    rig.box.noteActivity(millis());
+
+    microsCounter.fetch_add(1000UL);
+    rig.box.serviceSleepNow();
+    EXPECT_EQ(gSleepCalls, 0);
+
+    microsCounter.fetch_add((GBOX_SLEEP_AFTER_MS - 1UL) * 1000UL);
+    rig.box.serviceSleepNow();
+    EXPECT_EQ(gSleepCalls, 1);
+
+    microsCounter.store(0);
+}
+
+TEST(GBoxFsmTest, RunningProgramPreventsSleep)
+{
+    BoxTestRig rig;
+
+    gSleepCalls = 0;
+    rig.box.setLowPowerModeCallback(countSleepCall);
+    expectProgramSend(rig);
+    ASSERT_TRUE(rig.box.sendProgram(forwardProgram()));
+
+    microsCounter.store(GBOX_SLEEP_AFTER_MS * 1000UL);
+    rig.box.serviceSleepNow();
+
+    EXPECT_EQ(gSleepCalls, 0);
+    EXPECT_TRUE(rig.box.isProgramRunning());
+
+    microsCounter.store(0);
 }

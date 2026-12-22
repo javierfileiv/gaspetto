@@ -31,6 +31,10 @@ public:
     EventQueue *getRadioQueue();
     bool sendBuffer(const void *data, uint8_t len);
     bool isChipConnected();
+    /* Put the nRF24 to power-down before STOP and bring it back to RX after
+     * wake, keeping its configuration untouched */
+    void powerDown();
+    void powerUp();
 
     /** setOtaHandler(): Install the receiver of an image transfer
      * @handler: called for every OTA packet; null drops them

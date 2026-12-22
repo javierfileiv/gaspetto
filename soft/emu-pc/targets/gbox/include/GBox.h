@@ -17,6 +17,12 @@ extern std::atomic<bool> lowPowerMode;
 #endif
 
 constexpr uint8_t BOX_MAX_STATES = static_cast<uint8_t>(StateId::MAX_STATE_ID);
+#define MSEC_TO_MIN (60UL * 1000UL)
+
+/* Sleep after ten minutes without activity; tests can override the timeout */
+#ifndef GBOX_SLEEP_AFTER_MS
+#define GBOX_SLEEP_AFTER_MS (10UL * MSEC_TO_MIN)
+#endif
 
 struct SlotReading {
     uint16_t rawValue;
@@ -61,6 +67,10 @@ public:
      * @currentTime: The current time in milliseconds.
      */
     void debounceAndEnqueue(Event &evt, unsigned long currentTime);
+
+    /* Bump the inactivity deadline on user actions: button, USB input, a
+     * finished scan or program. Radio pings and logs do not count */
+    void noteActivity(uint32_t nowMs);
 
     void initHardware();
     bool runHealthCheck();
@@ -107,6 +117,7 @@ protected:
     void serviceProgramAnimation();
     void serviceLink();
     void serviceStatus();
+    void serviceSleep();
     void showHealthStatus(bool ok);
     const char *pieceToString(BoxPieceId piece) const;
 
@@ -119,6 +130,8 @@ private:
     void configurePins();
     void setLedRailEnabled(bool enabled);
     void blackoutLeds();
+    void runSleepWarningAnimation();
+    void runWakeAnimation();
 
     Context &_ctx;
     LinkMonitor linkMonitor_;
@@ -138,6 +151,7 @@ private:
     bool scanAnimActive_ = false;
     uint32_t lastVersionSeenMs_;
     uint32_t statusPaintedMs_;
+    uint32_t lastActivityMs_;
     unsigned long lastDebounceTime_;
     bool isScanning_;
     static constexpr unsigned long debounceDelay = 50; /* 50ms debounce delay */

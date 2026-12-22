@@ -18,7 +18,10 @@
 #ifdef ARDUINO
 #include "BitBangWire.h"
 #include "i2c3_bitbang.h"
-#include "stm32f4xx_hal.h"
+
+#include <stm32f4xx_hal.h>
+#include <usbd_cdc_if.h>
+#include <usbd_if.h>
 
 #endif
 #include <Wire.h>
@@ -108,6 +111,9 @@ constexpr uint32_t kProgramDoneTimeoutMs = 15000;
 /* One step of the scan's cyan dot: the dot bounces for the whole scan and the
  * last frame is cleared when the scan returns */
 constexpr uint32_t kScanAnimationStepMs = 120;
+/* Sleep indication: blue blinks count down to STOP and confirm the wake */
+constexpr uint32_t kSleepBlinkMs = 150;
+constexpr uint8_t kSleepBlinkBlue = 120;
 
 /* Expected LED behaviour, three APA106 pixels on the strip, bottom to top:
  * - boot health check: the bottom pixel lights solid green when every probe
@@ -122,6 +128,8 @@ constexpr uint32_t kScanAnimationStepMs = 120;
  *   green until the next scan or program as the player's completion feedback
  * - link indicator: the top pixel blinks green when alive, amber when unknown
  *   and red when lost; it stays steady green or red while a program runs
+ * - sleep: all three pixels blink blue twice before STOP, and once on wake,
+ *   then the idle status panel returns
  * Terminal states hold their pattern ~3s, then the box goes back to idle and
  * the rail keeps the button LED lit
  *
@@ -197,6 +205,7 @@ GBox::GBox(Context &ctx)
         , systemOk_(true)
         , lastVersionSeenMs_(0)
         , statusPaintedMs_(0)
+        , lastActivityMs_(0)
         , lastDebounceTime_(0)
         , isScanning_(false)
 {
@@ -206,11 +215,13 @@ GBox::GBox(Context &ctx)
 
 void GBox::init(StateId initialStateId)
 {
+    lastActivityMs_ = millis();
     GenericActiveObject::init(initialStateId);
 }
 
 int GBox::postEvent(Event evt)
 {
+    lastActivityMs_ = millis();
     if (_ctx.mainEventQueue) {
         _ctx.mainEventQueue->enqueue(evt);
         return 0;
@@ -218,8 +229,18 @@ int GBox::postEvent(Event evt)
     return -1;
 }
 
+void GBox::noteActivity(uint32_t nowMs)
+{
+    lastActivityMs_ = nowMs;
+}
+
 void GBox::work()
 {
+    const uint32_t now = millis();
+    if (programRunning_ || getCurrentStateId() != StateId::IDLE || isScanning_) {
+        lastActivityMs_ = now;
+    }
+
     /* The box is the receiver of the pair: telemetry, logs and version
      * requests arrive on _box_ and are answered or printed here. Reading one
      * packet per pass keeps the chip acknowledged without delaying the state
@@ -240,7 +261,10 @@ void GBox::work()
         StateType *currentState = states[static_cast<uint8_t>(currentStateIndex)];
         _ctx.mainEventQueue->dequeue(evt);
         currentState->processEvent(evt);
+        lastActivityMs_ = millis();
     }
+
+    serviceSleep();
 }
 
 void GBox::enterLowPowerMode()
@@ -252,10 +276,36 @@ void GBox::enterLowPowerMode()
     if (lowPowerCallback_) {
         lowPowerCallback_();
     }
+    restoreFromStop();
 #else
+    /* A press during the two-blue warning cancels the sleep: waking up now
+     * would otherwise leave the button press consumed by the WFI wake */
+    if (digitalRead(PIN_WAKE_BUTTON) == LOW) {
+        LOGLN("GBox: button pressed during sleep warning, staying awake.");
+        runWakeAnimation();
+        lastActivityMs_ = millis();
+        return;
+    }
+
+    if (_ctx.radioController != nullptr) {
+        _ctx.radioController->powerDown();
+    }
+
+    /* Let the rails' release settle before arming the wake line, then hand
+     * the USB port over explicitly: STOP stops the peripheral clocks without
+     * resetting the GPIO configuration */
+    delayMs(50);
+    USB_OTG_GlobalTypeDef *otg = reinterpret_cast<USB_OTG_GlobalTypeDef *>(USB_OTG_FS);
+    USB_OTG_DeviceTypeDef *usbDev = reinterpret_cast<USB_OTG_DeviceTypeDef *>(
+            reinterpret_cast<uint32_t>(otg) + USB_OTG_DEVICE_BASE);
+    usbDev->DCTL |= USB_OTG_DCTL_SDIS;
+    delayMs(50);
+
+    /* Drop pending edges: the rail switch and USB detach can couple a spike
+     * into PB9, and a stale pending bit would wake the WFI immediately */
+    EXTI->PR = 0xFFFFFFFFUL;
     HAL_SuspendTick();
     HAL_PWR_EnterSTOPMode(PWR_LOWPOWERREGULATOR_ON, PWR_STOPENTRY_WFI);
-    HAL_ResumeTick();
     restoreFromStop();
 #endif
 #else
@@ -273,6 +323,7 @@ void GBox::debounceAndEnqueue(Event &evt, unsigned long currentTime)
 #ifdef ARDUINO
     if (currentTime - lastDebounceTime_ > debounceDelay) {
         lastDebounceTime_ = currentTime;
+        lastActivityMs_ = currentTime;
         if (!_ctx.mainEventQueue->IsFull()) {
             _ctx.mainEventQueue->enqueue(evt);
             LOGLN("Exiting low-power mode...\n");
@@ -281,11 +332,34 @@ void GBox::debounceAndEnqueue(Event &evt, unsigned long currentTime)
         }
     }
 #else
+    lastActivityMs_ = currentTime;
     if (!_ctx.mainEventQueue->IsFull()) {
         postEvent(evt);
     } else {
         LOGLN("Event queue is full! Unable to enqueue event.\n");
     }
+#endif
+}
+
+void GBox::serviceSleep()
+{
+#ifdef LOW_POWER_MODE
+    const uint32_t now = millis();
+#ifdef ARDUINO
+    /* Keep awake while a USB host has the CDC port configured and open */
+    if (CDC_connected()) {
+        lastActivityMs_ = now;
+        return;
+    }
+#endif
+    if (programRunning_ || getCurrentStateId() != StateId::IDLE || isScanning_) {
+        lastActivityMs_ = now;
+        return;
+    }
+    if ((now - lastActivityMs_) < GBOX_SLEEP_AFTER_MS) {
+        return;
+    }
+    enterLowPowerMode();
 #endif
 }
 
@@ -315,6 +389,7 @@ void GBox::initHardware()
     Wire.setSCL(I2C1_SCL_PIN);
     Wire.setSDA(I2C1_SDA_PIN);
     Wire.begin();
+    Wire.setClock(kI2cClockHz);
 
     gI2c3.setSCL(I2C3_SCL_PIN);
     gI2c3.setSDA(I2C3_SDA_PIN);
@@ -336,7 +411,12 @@ bool GBox::runHealthCheck()
 
     /* Power up the ADS1115 modules on the 3V3 rail before probing. */
     setSensorRailEnabled(true);
-    delay(100); /* Let the rail settle. */
+    delay(250); /* Let the rail settle, as on the bench */
+
+    /* The bus was initialized while the ADS modules were unpowered: reset it
+     * now that the rail is up, or the first probes see a stuck controller
+     * while a later scan succeeds after Adafruit re-initializes the bus */
+    recoverAdsBus(AdsBus::BUS_1);
 
     LOGLN("--- Hardware health check ---");
 
@@ -420,16 +500,51 @@ void GBox::injectRawAdcValues(const std::array<uint16_t, BOX_TOTAL_SLOTS> &rawVa
 void GBox::restoreFromStop()
 {
     SystemClock_Config();
+#ifdef ARDUINO
+    HAL_ResumeTick();
+    USBD_reenumerate();
+    if (_ctx.radioController != nullptr) {
+        _ctx.radioController->powerUp();
+    }
+#endif
+    runWakeAnimation();
+    lastActivityMs_ = millis();
     LOGLN("GBox: wake-up sequence complete.");
 }
 
 void GBox::SystemClock_Config()
 {
 #ifdef ARDUINO
-    /* STM32 clocks must be restored here after STOP wake-up on target hardware. */
+    USBD_SystemClockConfigFromResume();
 #else
     LOGLN("SystemClock_Config(): emulated clock tree restored after STOP.");
 #endif
+}
+
+void GBox::runSleepWarningAnimation()
+{
+    setLedRailEnabled(true);
+    delayMs(50);
+    for (int blink = 0; blink < 2; ++blink) {
+        led_strip_fill(0, 0, kSleepBlinkBlue);
+        led_strip_show();
+        delayMs(kSleepBlinkMs);
+        led_strip_fill(0, 0, 0);
+        led_strip_show();
+        delayMs(kSleepBlinkMs);
+    }
+}
+
+void GBox::runWakeAnimation()
+{
+    setLedRailEnabled(true);
+    delayMs(50);
+    led_strip_fill(0, 0, kSleepBlinkBlue);
+    led_strip_show();
+    delayMs(kSleepBlinkMs);
+    led_strip_fill(0, 0, 0);
+    led_strip_show();
+    delayMs(kSleepBlinkMs);
 }
 
 void GBox::configurePins()
@@ -1012,8 +1127,22 @@ void GBox::prepareForDfu()
 
 void GBox::prepareForStop()
 {
+    runSleepWarningAnimation();
+#ifdef GBOX_STOP_TEST_LED
+    /* Test-only override: keep the 5V LED rail up and mark the middle pixel
+     * magenta so a stopped board remains visible. Never define this for a
+     * real low-power STOP because the rail then stays powered. */
+    setLedRailEnabled(true);
+    delayMs(50);
+    led_strip_fill(0, 0, 0);
+    led_strip_set(kLedCar, 120, 0, 120);
+    led_strip_show();
+    setSensorRailEnabled(false);
+    LOGLN("GBox: STOP mode armed with the middle test LED left magenta.");
+#else
     prepareForDfu();
     LOGLN("GBox: STOP mode armed.");
+#endif
 }
 
 const char *GBox::pieceToString(BoxPieceId piece) const
