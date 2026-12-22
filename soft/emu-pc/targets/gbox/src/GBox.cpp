@@ -113,24 +113,25 @@ constexpr uint32_t kScanAnimationStepMs = 120;
  * - boot health check: the bottom pixel lights solid green when every probe
  *   passes, solid red otherwise, holds ~1.5s then goes off
  * - board scan: a cyan dot bounces for the whole scan, then blackout
- * - program accepted: a green flash on the middle pixel, the link's role
+ * - program accepted: a green flash on the top pixel, the link's role
  * - build failed: the bottom pixel blinks red three times, then holds red
  * - empty board: the bottom pixel blinks amber twice, then holds amber
- * - RF send failed: the middle pixel blinks red three times, then holds red
+ * - RF send failed: the top pixel blinks red three times, then holds red
  *   with the bottom pixel green
- * - program done: two green pulses on all three, then holds green until the
- *   next scan or program as the player's completion feedback
+ * - program done: two green pulses on all three, then holds the middle pixel
+ *   green until the next scan or program as the player's completion feedback
+ * - link indicator: the top pixel blinks green when alive, amber when unknown
+ *   and red when lost; it stays steady green or red while a program runs
  * Terminal states hold their pattern ~3s, then the box goes back to idle and
  * the rail keeps the button LED lit
  *
- * The strip is mounted vertically and read as the signal path: the box at the
- * bottom, the radio in the middle, the car at the top. The chain's data input
- * is at the top on this board, so index 0 is the top pixel and index 2 the
- * bottom one. If the strip is wired the other way round, swapping these three
- * constants is enough for every animation to follow.
+ * The strip is mounted vertically with index 0 at the top: the box sits at the
+ * bottom, the car in the middle and the link at the top. If the strip is wired
+ * the other way round, swapping these three constants is enough for every
+ * animation to follow.
  */
-constexpr uint8_t kLedCar = 0; /* top    : the car and its run   */
-constexpr uint8_t kLedLink = 1; /* middle : the radio link        */
+constexpr uint8_t kLedLink = 0; /* top    : the radio link        */
+constexpr uint8_t kLedCar = 1; /* middle : the car and its run   */
 constexpr uint8_t kLedBuild = 2; /* bottom : the board and build   */
 
 TwoWire &wireForAdsBus(AdsBus bus)
@@ -518,7 +519,7 @@ void GBox::stopScanAnimation()
 void GBox::runSuccessAnimation()
 {
     setLedRailEnabled(true);
-    /* An acknowledged send says the link works, which is the middle pixel's
+    /* An acknowledged send says the link works, which is the top pixel's
      * role: the other two keep their own meaning. A short flash is enough,
      * and the yellow breath follows at once while the car drives */
     led_strip_fill(0, 0, 0);
@@ -568,7 +569,7 @@ void GBox::runEmptyBoardAnimation()
 void GBox::runRfErrorAnimation()
 {
     setLedRailEnabled(true);
-    /* The middle pixel blinks red ×3, then holds red with the bottom pixel
+    /* The top pixel blinks red ×3, then holds red with the bottom pixel
      * green: the board is fine, the link is not */
     for (int blink = 0; blink < 3; ++blink) {
         led_strip_fill(0, 0, 0);
@@ -963,7 +964,7 @@ void GBox::serviceStatus()
     }
     statusPaintedMs_ = now;
 
-    const bool linkAlive = linkMonitor_.state() == LinkMonitor::State::Alive;
+    const LinkMonitor::State linkState = linkMonitor_.state();
 
     /* Bottom pixel: the board itself, green after a passing health check */
     if (systemOk_) {
@@ -972,16 +973,27 @@ void GBox::serviceStatus()
         led_strip_set(kLedBuild, 140, 0, 0);
     }
 
-    /* Middle pixel: the link, steady green while fresh, blinking red once the
-     * car has been silent for too long */
-    if (linkAlive) {
+    /* Top pixel: the link, always blinking its state colour, except while a
+     * program runs where it stays steady green if the link is alive and red
+     * otherwise so the car animation is not mistaken for a link fault */
+    if (programRunning_) {
+        if (linkState == LinkMonitor::State::Alive) {
+            led_strip_set(kLedLink, 0, 60, 0);
+        } else {
+            led_strip_set(kLedLink, 140, 0, 0);
+        }
+    } else if (((now / kLinkBlinkMs) % 2U) != 0U) {
+        led_strip_set(kLedLink, 0, 0, 0);
+    } else if (linkState == LinkMonitor::State::Alive) {
         led_strip_set(kLedLink, 0, 60, 0);
-    } else if (((now / kLinkBlinkMs) % 2U) == 0U) {
+    } else if (linkState == LinkMonitor::State::Lost) {
         led_strip_set(kLedLink, 140, 0, 0);
+    } else {
+        led_strip_set(kLedLink, 100, 60, 0);
     }
 
-    /* Top pixel: the program animation owns it while the car works, and the
-     * held green frame keeps the completion feedback after the end notice */
+    /* Middle pixel: the program animation owns it while the car works, and
+     * the held green frame keeps the completion feedback after the end notice */
     if (programDone_) {
         led_strip_set(kLedCar, 0, 60, 0);
     } else if (!programRunning_) {
