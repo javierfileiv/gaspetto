@@ -1,4 +1,5 @@
 #include "Arduino.h"
+#include "CarSleep.h"
 #include "Context.h"
 #include "EventQueue.h"
 #include "Events.h"
@@ -45,6 +46,7 @@ Context context = {
     &idleState,  &processingState,       MOTOR_FREQ,
 };
 GCar gcar(context);
+CarSleep carSleep(radioControllerCar, otaReceiver, eventQueue, gcar);
 
 /* The radio hands every OTA packet to the receiver; a plain function keeps the
  * radio controller free of any knowledge of flash or of the car */
@@ -184,4 +186,5 @@ void loop()
     /* One queued log fragment per pass: the diagnostic stream is spread out
      * so the acknowledged traffic keeps the channel */
     Log::service();
+    carSleep.service();
 }

@@ -15,6 +15,12 @@ public:
     /* Called by the radio controller for every OTA packet */
     void handle(const OtaPacket &packet);
 
+    /* True from an accepted Begin until End, reset or error */
+    bool isActive() const
+    {
+        return _active;
+    }
+
     /* Turn the progress LED pulse off once its time has elapsed */
     void service();
 

@@ -192,6 +192,7 @@ void RadioController::processRadio()
             handleLogFragment(buffer);
             break;
         case PacketTag::VersionRequest:
+            versionRequestLastMs = millis();
             respondVersion();
             break;
         case PacketTag::Version: {

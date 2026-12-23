@@ -56,6 +56,13 @@ public:
         return versionLastMs;
     }
 
+    /** lastVersionRequestMs(): when the last VersionRequest arrived; a
+     * periodically sleeping car uses it to arm the next listen window */
+    uint32_t lastVersionRequestMs() const
+    {
+        return versionRequestLastMs;
+    }
+
     /** peerBusy(): the last Version answer said the other side still has a
      * program to run, so a box can keep its animation honest without
      * guessing how long the program will take */
@@ -141,6 +148,7 @@ private:
     uint8_t logLine[64];
     uint8_t logLineLen;
     uint32_t versionLastMs = 0;
+    uint32_t versionRequestLastMs = 0;
     uint16_t versionBuild = 0;
     uint8_t versionWire = 0;
     bool versionBusy = false;
