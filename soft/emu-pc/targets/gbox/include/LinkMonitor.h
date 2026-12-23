@@ -2,7 +2,7 @@
 
 #include <cstdint>
 
-/* The box pings the car once a second and watches the answers, instead of
+/* The box pings the car every 1.5 s and watches the answers, instead of
  * trusting a single request: a link that stopped answering has to be told
  * apart from one that was never up. The monitor owns the schedule and the
  * state; the owner sends the request when service() asks for it, so nothing
@@ -28,11 +28,11 @@ public:
     }
 
 private:
-    static constexpr uint32_t kPingPeriodMs = 1000;
+    static constexpr uint32_t kPingPeriodMs = 1500;
     /* Two lost pings plus a margin: one missed answer must not call the link
      * broken, and the window stays well under the five seconds a verdict is
-     * shown */
-    static constexpr uint32_t kAliveWindowMs = 2500;
+     * shown. It also covers the periodic wake window of a sleeping car */
+    static constexpr uint32_t kAliveWindowMs = 4000;
     /* A normal loop calls service() every few milliseconds: a longer gap means
      * a blocking animation or a scan, not a silent link */
     static constexpr uint32_t kBlockedGapMs = 500;

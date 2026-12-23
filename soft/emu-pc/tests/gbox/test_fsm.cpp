@@ -596,7 +596,7 @@ TEST(GBoxFsmTest, VersionAnswerTurnsTheMiddlePixelGreen)
     answer.build = 42;
     std::strncpy(answer.version, "abc1234", sizeof(answer.version) - 1);
 
-    microsCounter.store(1000U * 1000U);
+    microsCounter.store(1500U * 1000U);
     rig.mockRf24.simulateReceivedPacket(1, &answer, sizeof(answer));
 
     EXPECT_CALL(rig.mockRf24, _available(_)).WillOnce(Return(true));

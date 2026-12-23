@@ -108,6 +108,11 @@ constexpr uint32_t kProgramBlinkMs = 500;
  * seconds covers a short program; a longer one needs this raised or scaled
  * with the command count */
 constexpr uint32_t kProgramDoneTimeoutMs = 15000;
+/* Wake a sleeping car before sending a command or program; it listens in
+ * periodic RTC windows, so repeat the harmless VersionRequest until an
+ * application answer proves it is awake and in its grace window */
+constexpr uint32_t kCarWakeTimeoutMs = 5000;
+constexpr uint32_t kCarWakePingMs = 200;
 /* One step of the scan's cyan dot: the dot bounces for the whole scan and the
  * last frame is cleared when the scan returns */
 constexpr uint32_t kScanAnimationStepMs = 120;
@@ -395,6 +400,11 @@ void GBox::initHardware()
     gI2c3.setSDA(I2C3_SDA_PIN);
     gI2c3.begin();
 
+    /* The APA106 ignores frames while unpowered: bring the 5V LED rail up
+     * and let it settle before the first FastLED frame. It stays up while
+     * awake so the health check, status panel and button LED are visible */
+    setLedRailEnabled(true);
+    delayMs(50);
     led_strip_begin();
 
     if (_ctx.radioController != nullptr) {
@@ -978,6 +988,12 @@ bool GBox::sendProgram(const ProgramPacket &program)
     LOG(" loop=");
     LOGLN(packet.loopCount);
 
+    if (!waitCarAwake()) {
+        LOGLN("Program refused; the car did not answer the wake ping.");
+        programRunning_ = false;
+        return false;
+    }
+
     if (!_ctx.radioController->sendBuffer(&packet, sizeof(packet))) {
         /* The car may have received the payload even when the acknowledge
          * never came back, so clear it rather than risk a program the box
@@ -1180,7 +1196,42 @@ bool GBox::sendClearQueueCommand()
     LOG("Sending MOTOR_STOP and clear queue command.");
     LOGLN();
 
+    if (!waitCarAwake()) {
+        LOGLN("Clear queue refused; the car did not answer the wake ping.");
+        return false;
+    }
     return _ctx.radioController->sendBuffer(&packet, sizeof(packet));
+}
+
+bool GBox::waitCarAwake()
+{
+#ifdef ARDUINO
+    const uint32_t started = millis();
+    const uint32_t previous = _ctx.radioController->lastVersionMs();
+    uint32_t lastPing = started - kCarWakePingMs;
+
+    while ((millis() - started) < kCarWakeTimeoutMs) {
+        const uint32_t now = millis();
+
+        if ((now - lastPing) >= kCarWakePingMs) {
+            VersionPacket request = {};
+
+            lastPing = now;
+            request.tag = static_cast<uint8_t>(PacketTag::VersionRequest);
+            _ctx.radioController->sendBuffer(&request, sizeof(request));
+        }
+
+        _ctx.radioController->processRadio();
+        const uint32_t answer = _ctx.radioController->lastVersionMs();
+        if (answer != 0 && answer != previous) {
+            return true;
+        }
+        delay(1);
+    }
+    return false;
+#else
+    return true;
+#endif
 }
 
 bool GBox::isCurrentlyScanning() const

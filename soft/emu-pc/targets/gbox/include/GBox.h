@@ -127,6 +127,7 @@ protected:
 private:
     void prepareForStop();
     void SystemClock_Config();
+    bool waitCarAwake();
     void configurePins();
     void setLedRailEnabled(bool enabled);
     void blackoutLeds();

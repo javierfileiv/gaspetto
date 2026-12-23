@@ -15,17 +15,18 @@ void serviceInSteps(LinkMonitor &link, uint32_t fromMs, uint32_t toMs)
 }
 } /* namespace */
 
-TEST(LinkMonitorTest, StartsUnknownAndPingsOncePerSecond)
+TEST(LinkMonitorTest, StartsUnknownAndPingsOncePerPeriod)
 {
     LinkMonitor link;
 
     EXPECT_EQ(link.state(), LinkMonitor::State::Unknown);
-    /* One ping per period, the first after a second */
+    /* One ping per period, the first after 1.5 s */
     EXPECT_FALSE(link.service(0));
     EXPECT_FALSE(link.service(500));
-    EXPECT_TRUE(link.service(1000));
-    EXPECT_FALSE(link.service(1500));
-    EXPECT_TRUE(link.service(2000));
+    EXPECT_FALSE(link.service(1000));
+    EXPECT_TRUE(link.service(1500));
+    EXPECT_FALSE(link.service(2000));
+    EXPECT_TRUE(link.service(3000));
 }
 
 TEST(LinkMonitorTest, AnAnswerMakesTheLinkAlive)
@@ -45,11 +46,11 @@ TEST(LinkMonitorTest, OneMissedAnswerIsNotEnoughToCallItLost)
 
     link.service(0);
     link.noteAnswer(10);
-    serviceInSteps(link, 100, 2400);
+    serviceInSteps(link, 100, 3900);
     EXPECT_EQ(link.state(), LinkMonitor::State::Alive);
 
-    /* 2500 ms after the last answer: exactly the window, so it is lost */
-    serviceInSteps(link, 2500, 2600);
+    /* 4000 ms after the last answer: exactly the window, so it is lost */
+    serviceInSteps(link, 4000, 4100);
     EXPECT_EQ(link.state(), LinkMonitor::State::Lost);
 }
 
@@ -59,14 +60,14 @@ TEST(LinkMonitorTest, AnAnswerBringsALostLinkBack)
 
     link.service(0);
     link.noteAnswer(10);
-    serviceInSteps(link, 100, 2600);
+    serviceInSteps(link, 100, 4100);
     ASSERT_EQ(link.state(), LinkMonitor::State::Lost);
 
-    link.noteAnswer(2700);
+    link.noteAnswer(4200);
     EXPECT_EQ(link.state(), LinkMonitor::State::Alive);
 
     /* The answer resets the window, so the link stays alive for another one */
-    serviceInSteps(link, 2800, 5000);
+    serviceInSteps(link, 4300, 8100);
     EXPECT_EQ(link.state(), LinkMonitor::State::Alive);
 }
 
@@ -77,10 +78,10 @@ TEST(LinkMonitorTest, LostLinkKeepsPinging)
 
     link.service(0);
     link.noteAnswer(10);
-    serviceInSteps(link, 100, 2600);
+    serviceInSteps(link, 100, 4100);
     ASSERT_EQ(link.state(), LinkMonitor::State::Lost);
 
-    for (uint32_t now = 2700; now <= 3600; now += 100U) {
+    for (uint32_t now = 4200; now <= 6000; now += 100U) {
         if (link.service(now)) {
             pinged = true;
         }
@@ -102,9 +103,9 @@ TEST(LinkMonitorTest, ABlockingAnimationIsNotALinkLoss)
     EXPECT_TRUE(link.service(5100));
     EXPECT_EQ(link.state(), LinkMonitor::State::Alive);
 
-    serviceInSteps(link, 5200, 7500);
+    serviceInSteps(link, 5200, 9000);
     EXPECT_EQ(link.state(), LinkMonitor::State::Alive);
 
-    serviceInSteps(link, 7600, 7600);
+    serviceInSteps(link, 9100, 9100);
     EXPECT_EQ(link.state(), LinkMonitor::State::Lost);
 }

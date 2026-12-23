@@ -347,23 +347,7 @@ bool RadioController::sendBuffer(const void *data, uint8_t len)
         return false;
     }
 
-    const bool result = radio_send(_radio, data, len, TX_TIMEOUT_MS);
-
-    if (!result) {
-        /* An image transfer fails and retries by design, and a log line would
-         * take two more packets on the channel that is already the bottleneck,
-         * which is what turned one lost answer into a storm of losses */
-        /* Telemetry is periodic best effort, and a log line per lost sample
-         * would add traffic to the channel that just lost one */
-        const uint8_t tag = static_cast<const uint8_t *>(data)[0];
-        if (tag != static_cast<uint8_t>(PacketTag::Ota) &&
-            tag != static_cast<uint8_t>(PacketTag::Telemetry) &&
-            tag != static_cast<uint8_t>(PacketTag::VersionRequest)) {
-            LOGLN(F("RadioController::sendBuffer failed"));
-        }
-    }
-
-    return result;
+    return radio_send(_radio, data, len, TX_TIMEOUT_MS);
 }
 
 bool RadioController::isChipConnected()

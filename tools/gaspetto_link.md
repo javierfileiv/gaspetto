@@ -111,10 +111,12 @@ attached console to return to car emulation, box/sender or quiet mode.
 as-is, without rebuilding.
 
 The stream starts with a `0x01` byte, then the image length and its CRC32 as two
-little-endian words, then the image itself in 28-byte chunks. The relay sends
-one credit per group of four packets, which paces the PC so the board's serial
-buffer never overruns. The car answers once when it is ready to take the image,
-and once more with the CRC verdict.
+little-endian words, then the image itself in 28-byte chunks. Before sending
+`Begin`, the relay repeats a `VersionRequest` up to 5 s until the car answers,
+so a periodically sleeping GCar can wake and stay listening for the transfer.
+The relay sends one credit per group of four packets, which paces the PC so the
+board's serial buffer never overruns. The car answers once when it is ready to
+take the image, and once more with the CRC verdict.
 
 The image is the raw firmware payload: the DFU suffix PlatformIO appends is
 stripped, and the CRC covers only what the receiver counts.
