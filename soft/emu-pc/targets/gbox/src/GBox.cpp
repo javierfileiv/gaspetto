@@ -98,7 +98,7 @@ constexpr std::array<AdsDeviceConfig, 5> kAdsDevices = {
     AdsDeviceConfig{ AdsBus::BUS_3, 0x4A, 16 },
 };
 
-/* The idle panel is repainted at this cadence, and the lost link blinks with
+/* The idle panel is repainted at this cadence, and the alive link blinks with
  * this half-period: slow enough to read, fast enough to notice */
 constexpr uint32_t kStatusPaintMs = 100;
 constexpr uint32_t kLinkBlinkMs = 400;
@@ -130,8 +130,9 @@ constexpr uint32_t kSleepBlinkMs = 150;
  *   with the bottom pixel green
  * - program done: two green pulses on all three, then holds the middle pixel
  *   green until the next scan or program as the player's completion feedback
- * - link indicator: the top pixel blinks green when alive, amber when unknown
- *   and red when lost; it stays steady green or red while a program runs
+ * - link indicator: the top pixel blinks green when alive, stays steady amber
+ *   when unknown and steady red when lost; it stays steady green or red while
+ *   a program runs
  * - sleep: all three pixels blink blue twice before STOP, and once on wake,
  *   then the idle status panel returns
  * Terminal states hold their pattern ~3s, then the box goes back to idle and
@@ -1103,19 +1104,22 @@ void GBox::serviceStatus()
         led_strip_set(kLedBuild, LedColors::RED);
     }
 
-    /* Top pixel: the link, always blinking its state colour, except while a
-     * program runs where it stays steady green if the link is alive and red
-     * otherwise so the car animation is not mistaken for a link fault */
+    /* Top pixel: the link, blinking green while alive and steady in its state
+     * colour when unknown or lost; while a program runs it stays steady green
+     * if the link is alive and red otherwise so the car animation is not
+     * mistaken for a link fault */
     if (programRunning_) {
         if (linkState == LinkMonitor::State::Alive) {
             led_strip_set(kLedLink, LedColors::GREEN);
         } else {
             led_strip_set(kLedLink, LedColors::RED);
         }
-    } else if (((now / kLinkBlinkMs) % 2U) != 0U) {
-        led_strip_set(kLedLink, LedColors::OFF);
     } else if (linkState == LinkMonitor::State::Alive) {
-        led_strip_set(kLedLink, LedColors::GREEN);
+        if (((now / kLinkBlinkMs) % 2U) != 0U) {
+            led_strip_set(kLedLink, LedColors::OFF);
+        } else {
+            led_strip_set(kLedLink, LedColors::GREEN);
+        }
     } else if (linkState == LinkMonitor::State::Lost) {
         led_strip_set(kLedLink, LedColors::RED);
     } else {

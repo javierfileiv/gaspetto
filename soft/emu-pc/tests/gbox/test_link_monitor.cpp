@@ -40,6 +40,54 @@ TEST(LinkMonitorTest, AnAnswerMakesTheLinkAlive)
     EXPECT_EQ(link.lastAnswerMs(), 12U);
 }
 
+TEST(LinkMonitorTest, UnknownLinkStaysUnknownUntilAnAnswer)
+{
+    LinkMonitor link;
+
+    link.service(0);
+    serviceInSteps(link, 100, 10000);
+    EXPECT_EQ(link.state(), LinkMonitor::State::Unknown);
+
+    link.noteAnswer(10100);
+    EXPECT_EQ(link.state(), LinkMonitor::State::Alive);
+}
+
+TEST(LinkMonitorTest, AnUnansweredAlivePingRetriesUntilAnswered)
+{
+    LinkMonitor link;
+
+    link.service(0);
+    link.noteAnswer(10);
+    EXPECT_TRUE(link.service(1500));
+    EXPECT_FALSE(link.service(1700));
+    EXPECT_TRUE(link.service(1800));
+    EXPECT_TRUE(link.service(2100));
+
+    link.noteAnswer(2110);
+    EXPECT_FALSE(link.service(2300));
+    EXPECT_FALSE(link.service(3599));
+    EXPECT_TRUE(link.service(3600));
+}
+
+TEST(LinkMonitorTest, UnknownAndLostLinksDoNotRetryFaster)
+{
+    LinkMonitor link;
+
+    /* Unknown keeps the normal period */
+    EXPECT_FALSE(link.service(0));
+    EXPECT_TRUE(link.service(1500));
+    EXPECT_FALSE(link.service(1800));
+    EXPECT_TRUE(link.service(3000));
+
+    /* Lost also keeps the normal period */
+    link.noteAnswer(3010);
+    serviceInSteps(link, 3100, 7100);
+    ASSERT_EQ(link.state(), LinkMonitor::State::Lost);
+    const uint32_t lastPing = 6900;
+    EXPECT_FALSE(link.service(lastPing + 300));
+    EXPECT_TRUE(link.service(lastPing + 1500));
+}
+
 TEST(LinkMonitorTest, OneMissedAnswerIsNotEnoughToCallItLost)
 {
     LinkMonitor link;
