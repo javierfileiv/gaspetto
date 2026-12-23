@@ -481,10 +481,10 @@ static void tune_overlap_animation()
     {
         for (uint8_t flash = 0; flash < 3; ++flash)
         {
-            led_strip_fill(200, 0, 0);
+            led_strip_fill(LedColors::RED_BRIGHT);
             led_strip_show();
             delay(150);
-            led_strip_fill(0, 0, 0);
+            led_strip_fill(LedColors::OFF);
             led_strip_show();
             delay(150);
         }
@@ -634,7 +634,7 @@ static void tune_led_set(TuneLed state)
      * time the strip needs, and drop it again when the session goes dark */
     if (state == TuneLed::Off)
     {
-        led_strip_fill(0, 0, 0);
+        led_strip_fill(LedColors::OFF);
         led_strip_show();
         digitalWrite(PIN_MOSFET_5V_LEDS, HIGH);
         tune_led_powered = false;
@@ -650,20 +650,20 @@ static void tune_led_set(TuneLed state)
     switch (state)
     {
     case TuneLed::Waiting:
-        led_strip_fill(128, 64, 0);
+        led_strip_fill(LedColors::AMBER);
         break;
     case TuneLed::Measuring:
-        led_strip_fill(0, 128, 0);
+        led_strip_fill(LedColors::GREEN_BRIGHT);
         break;
     case TuneLed::Move:
-        led_strip_fill(0, 160, 0);
+        led_strip_fill(LedColors::GREEN_MAX);
         break;
     case TuneLed::Left:
-        led_strip_fill(128, 0, 0);
+        led_strip_fill(LedColors::RED);
         break;
     case TuneLed::Off:
     default:
-        led_strip_fill(0, 0, 0);
+        led_strip_fill(LedColors::OFF);
         break;
     }
     led_strip_show();
@@ -697,10 +697,10 @@ static void tune_move_animation()
     Serial.println("   led blink: move to the next corner");
     for (uint8_t flash = 0; flash < 4; ++flash)
     {
-        led_strip_fill(0, 160, 0);
+        led_strip_fill(LedColors::GREEN_MAX);
         led_strip_show();
         delay(100);
-        led_strip_fill(0, 0, 0);
+        led_strip_fill(LedColors::OFF);
         led_strip_show();
         delay(100);
     }

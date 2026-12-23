@@ -22,12 +22,22 @@ void led_strip_fill(uint8_t r, uint8_t g, uint8_t b)
     fill_solid(led_strip_pixels, LED_STRIP_COUNT, CRGB(r, g, b));
 }
 
+void led_strip_fill(LedColor color)
+{
+    led_strip_fill(color.r, color.g, color.b);
+}
+
 void led_strip_set(uint16_t index, uint8_t r, uint8_t g, uint8_t b)
 {
     if (index >= LED_STRIP_COUNT) {
         return; /* an out-of-range index is dropped, the buffer cannot overflow */
     }
     led_strip_pixels[index] = CRGB(r, g, b);
+}
+
+void led_strip_set(uint16_t index, LedColor color)
+{
+    led_strip_set(index, color.r, color.g, color.b);
 }
 
 void led_strip_show()
@@ -46,7 +56,15 @@ void led_strip_fill(uint8_t, uint8_t, uint8_t)
 {
 }
 
+void led_strip_fill(LedColor)
+{
+}
+
 void led_strip_set(uint16_t, uint8_t, uint8_t, uint8_t)
+{
+}
+
+void led_strip_set(uint16_t, LedColor)
 {
 }
 

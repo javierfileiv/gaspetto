@@ -787,21 +787,21 @@ static void validate_led_color(ValidateLed state)
     switch (state)
     {
     case ValidateLed::Waiting:
-        led_strip_fill(128, 64, 0);
+        led_strip_fill(LedColors::AMBER);
         break;
     case ValidateLed::Remove:
         /* Purple: the verdict is recorded, take the piece out */
-        led_strip_fill(128, 0, 128);
+        led_strip_fill(LedColors::MAGENTA);
         break;
     case ValidateLed::Good:
-        led_strip_fill(0, 128, 0);
+        led_strip_fill(LedColors::GREEN_BRIGHT);
         break;
     case ValidateLed::Bad:
-        led_strip_fill(128, 0, 0);
+        led_strip_fill(LedColors::RED);
         break;
     case ValidateLed::Off:
     default:
-        led_strip_fill(0, 0, 0);
+        led_strip_fill(LedColors::OFF);
         break;
     }
     led_strip_show();
@@ -831,7 +831,7 @@ static void validate_led_set(ValidateLed state)
 
     if (state == ValidateLed::Off)
     {
-        led_strip_fill(0, 0, 0);
+        led_strip_fill(LedColors::OFF);
         led_strip_show();
         digitalWrite(PIN_MOSFET_5V_LEDS, HIGH);
         validate_led_powered = false;
@@ -1645,7 +1645,7 @@ static void validate_poll_verdict()
         {
             validate_verdict_blink = elapsed;
             validate_verdict_on    = !validate_verdict_on;
-            led_strip_fill(validate_verdict_on ? 128 : 0, 0, 0);
+            led_strip_fill(validate_verdict_on ? LedColors::RED : LedColors::OFF);
             led_strip_show();
         }
     }
@@ -1670,7 +1670,7 @@ static void validate_poll_remove()
     {
         validate_remove_blink = elapsed;
         validate_remove_on    = !validate_remove_on;
-        led_strip_fill(validate_remove_on ? 128 : 0, 0, validate_remove_on ? 128 : 0);
+        led_strip_fill(validate_remove_on ? LedColors::MAGENTA : LedColors::OFF);
         led_strip_show();
     }
 

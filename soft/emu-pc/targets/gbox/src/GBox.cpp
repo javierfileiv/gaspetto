@@ -118,7 +118,6 @@ constexpr uint32_t kCarWakePingMs = 200;
 constexpr uint32_t kScanAnimationStepMs = 120;
 /* Sleep indication: blue blinks count down to STOP and confirm the wake */
 constexpr uint32_t kSleepBlinkMs = 150;
-constexpr uint8_t kSleepBlinkBlue = 120;
 
 /* Expected LED behaviour, three APA106 pixels on the strip, bottom to top:
  * - boot health check: the bottom pixel lights solid green when every probe
@@ -475,13 +474,13 @@ bool GBox::runHealthCheck()
 void GBox::showHealthStatus(bool ok)
 {
     if (ok) {
-        led_strip_set(kLedBuild, 0, 50, 0); /* Green. */
+        led_strip_set(kLedBuild, LedColors::GREEN_DIM); /* Green. */
     } else {
-        led_strip_set(kLedBuild, 50, 0, 0); /* Red. */
+        led_strip_set(kLedBuild, LedColors::RED_DIM); /* Red. */
     }
     led_strip_show();
     delayMs(1500);
-    led_strip_set(kLedBuild, 0, 0, 0);
+    led_strip_set(kLedBuild, LedColors::OFF);
     led_strip_show();
 }
 
@@ -536,10 +535,10 @@ void GBox::runSleepWarningAnimation()
     setLedRailEnabled(true);
     delayMs(50);
     for (int blink = 0; blink < 2; ++blink) {
-        led_strip_fill(0, 0, kSleepBlinkBlue);
+        led_strip_fill(LedColors::BLUE);
         led_strip_show();
         delayMs(kSleepBlinkMs);
-        led_strip_fill(0, 0, 0);
+        led_strip_fill(LedColors::OFF);
         led_strip_show();
         delayMs(kSleepBlinkMs);
     }
@@ -549,10 +548,10 @@ void GBox::runWakeAnimation()
 {
     setLedRailEnabled(true);
     delayMs(50);
-    led_strip_fill(0, 0, kSleepBlinkBlue);
+    led_strip_fill(LedColors::BLUE);
     led_strip_show();
     delayMs(kSleepBlinkMs);
-    led_strip_fill(0, 0, 0);
+    led_strip_fill(LedColors::OFF);
     led_strip_show();
     delayMs(kSleepBlinkMs);
 }
@@ -587,7 +586,7 @@ void GBox::setLedRailEnabled(bool enabled)
 
 void GBox::blackoutLeds()
 {
-    led_strip_fill(0, 0, 0);
+    led_strip_fill(LedColors::OFF);
     led_strip_show();
     LOGLN("LEDs: blackout.");
 }
@@ -627,8 +626,8 @@ void GBox::updateScanAnimation()
     if (position == 3U) {
         position = 1U;
     }
-    led_strip_fill(0, 0, 0);
-    led_strip_set(position, 0, 80, 80);
+    led_strip_fill(LedColors::OFF);
+    led_strip_set(position, LedColors::CYAN);
     led_strip_show();
 }
 
@@ -647,8 +646,8 @@ void GBox::runSuccessAnimation()
     /* An acknowledged send says the link works, which is the top pixel's
      * role: the other two keep their own meaning. A short flash is enough,
      * and the yellow breath follows at once while the car drives */
-    led_strip_fill(0, 0, 0);
-    led_strip_set(kLedLink, 0, 100, 0);
+    led_strip_fill(LedColors::OFF);
+    led_strip_set(kLedLink, LedColors::GREEN_BRIGHT);
     led_strip_show();
     delayMs(150);
 }
@@ -659,14 +658,14 @@ void GBox::runBuildErrorAnimation()
     /* The bottom pixel blinks red ×3, then holds: building the program is the
      * box's job, so the failure sits on its own pixel */
     for (int blink = 0; blink < 3; ++blink) {
-        led_strip_fill(0, 0, 0);
-        led_strip_set(kLedBuild, 150, 0, 0);
+        led_strip_fill(LedColors::OFF);
+        led_strip_set(kLedBuild, LedColors::RED);
         led_strip_show();
         delayMs(90);
         blackoutLeds();
         delayMs(45);
     }
-    led_strip_set(kLedBuild, 150, 0, 0);
+    led_strip_set(kLedBuild, LedColors::RED);
     led_strip_show();
     /* Long enough to read the colour, short enough that the button still works */
     delayMs(3000);
@@ -678,14 +677,14 @@ void GBox::runEmptyBoardAnimation()
     /* The bottom pixel blinks amber ×2, then holds: there was nothing on the
      * board to build from */
     for (int blink = 0; blink < 2; ++blink) {
-        led_strip_fill(0, 0, 0);
-        led_strip_set(kLedBuild, 100, 60, 0);
+        led_strip_fill(LedColors::OFF);
+        led_strip_set(kLedBuild, LedColors::AMBER);
         led_strip_show();
         delayMs(200);
         blackoutLeds();
         delayMs(100);
     }
-    led_strip_set(kLedBuild, 100, 60, 0);
+    led_strip_set(kLedBuild, LedColors::AMBER);
     led_strip_show();
     /* Long enough to read the colour, short enough that the button still works */
     delayMs(3000);
@@ -697,15 +696,15 @@ void GBox::runRfErrorAnimation()
     /* The top pixel blinks red ×3, then holds red with the bottom pixel
      * green: the board is fine, the link is not */
     for (int blink = 0; blink < 3; ++blink) {
-        led_strip_fill(0, 0, 0);
-        led_strip_set(kLedLink, 150, 0, 0);
+        led_strip_fill(LedColors::OFF);
+        led_strip_set(kLedLink, LedColors::RED);
         led_strip_show();
         delayMs(90);
         blackoutLeds();
         delayMs(45);
     }
-    led_strip_set(kLedBuild, 0, 80, 0);
-    led_strip_set(kLedLink, 150, 0, 0);
+    led_strip_set(kLedBuild, LedColors::GREEN);
+    led_strip_set(kLedLink, LedColors::RED);
     led_strip_show();
     /* Long enough to read the colour, short enough that the button still works */
     delayMs(3000);
@@ -722,9 +721,9 @@ void GBox::runProgramDoneAnimation()
      * Unlike the acknowledgement, this is the real end of the program, and
      * the held frame stays lit until the next scan or program */
     for (int pulse = 0; pulse < 2; ++pulse) {
-        led_strip_fill(0, 0, 0);
+        led_strip_fill(LedColors::OFF);
         for (uint16_t i = 0; i < LED_STRIP_COUNT; ++i) {
-            led_strip_set(i, 0, 100, 0);
+            led_strip_set(i, LedColors::GREEN_BRIGHT);
         }
         led_strip_show();
         delayMs(300);
@@ -732,7 +731,7 @@ void GBox::runProgramDoneAnimation()
         delayMs(150);
     }
     for (uint16_t i = 0; i < LED_STRIP_COUNT; ++i) {
-        led_strip_set(i, 0, 100, 0);
+        led_strip_set(i, LedColors::GREEN_BRIGHT);
     }
     led_strip_show();
     delayMs(1500);
@@ -1031,7 +1030,7 @@ void GBox::serviceProgramAnimation()
      * car that has gone silent trips it */
     if ((now - programStartedMs_) >= kProgramDoneTimeoutMs) {
         programRunning_ = false;
-        led_strip_set(kLedCar, 0, 0, 0);
+        led_strip_set(kLedCar, LedColors::OFF);
         led_strip_show();
         LOGLN("ProgramDone timeout, the yellow blink stops here.");
         return;
@@ -1047,7 +1046,7 @@ void GBox::serviceProgramAnimation()
      * own state instead of being borrowed by the animation */
     const bool lit = (programAnimStep_ == 0);
 
-    led_strip_set(kLedCar, lit ? 180 : 0, lit ? 130 : 0, 0);
+    led_strip_set(kLedCar, lit ? LedColors::YELLOW : LedColors::OFF);
     led_strip_show();
     programAnimStep_ = static_cast<uint8_t>((programAnimStep_ + 1U) % 2U);
 }
@@ -1099,9 +1098,9 @@ void GBox::serviceStatus()
 
     /* Bottom pixel: the board itself, green after a passing health check */
     if (systemOk_) {
-        led_strip_set(kLedBuild, 0, 60, 0);
+        led_strip_set(kLedBuild, LedColors::GREEN);
     } else {
-        led_strip_set(kLedBuild, 140, 0, 0);
+        led_strip_set(kLedBuild, LedColors::RED);
     }
 
     /* Top pixel: the link, always blinking its state colour, except while a
@@ -1109,26 +1108,26 @@ void GBox::serviceStatus()
      * otherwise so the car animation is not mistaken for a link fault */
     if (programRunning_) {
         if (linkState == LinkMonitor::State::Alive) {
-            led_strip_set(kLedLink, 0, 60, 0);
+            led_strip_set(kLedLink, LedColors::GREEN);
         } else {
-            led_strip_set(kLedLink, 140, 0, 0);
+            led_strip_set(kLedLink, LedColors::RED);
         }
     } else if (((now / kLinkBlinkMs) % 2U) != 0U) {
-        led_strip_set(kLedLink, 0, 0, 0);
+        led_strip_set(kLedLink, LedColors::OFF);
     } else if (linkState == LinkMonitor::State::Alive) {
-        led_strip_set(kLedLink, 0, 60, 0);
+        led_strip_set(kLedLink, LedColors::GREEN);
     } else if (linkState == LinkMonitor::State::Lost) {
-        led_strip_set(kLedLink, 140, 0, 0);
+        led_strip_set(kLedLink, LedColors::RED);
     } else {
-        led_strip_set(kLedLink, 100, 60, 0);
+        led_strip_set(kLedLink, LedColors::AMBER);
     }
 
     /* Middle pixel: the program animation owns it while the car works, and
      * the held green frame keeps the completion feedback after the end notice */
     if (programDone_) {
-        led_strip_set(kLedCar, 0, 60, 0);
+        led_strip_set(kLedCar, LedColors::GREEN);
     } else if (!programRunning_) {
-        led_strip_set(kLedCar, 0, 0, 0);
+        led_strip_set(kLedCar, LedColors::OFF);
     }
 
     led_strip_show();
@@ -1150,8 +1149,8 @@ void GBox::prepareForStop()
      * real low-power STOP because the rail then stays powered. */
     setLedRailEnabled(true);
     delayMs(50);
-    led_strip_fill(0, 0, 0);
-    led_strip_set(kLedCar, 120, 0, 120);
+    led_strip_fill(LedColors::OFF);
+    led_strip_set(kLedCar, LedColors::MAGENTA);
     led_strip_show();
     setSensorRailEnabled(false);
     LOGLN("GBox: STOP mode armed with the middle test LED left magenta.");

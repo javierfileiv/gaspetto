@@ -33,7 +33,7 @@ bool led_menu_active = false;
 
 /* Announces one intended pixel write; an index past the chain length is
  * logged as skipped so an incomplete board still shows the full walk */
-static void leds_log_pixel(uint8_t led, uint8_t r, uint8_t g, uint8_t b)
+static void leds_log_pixel(uint8_t led, LedColor color)
 {
     Serial.print("[led] LED");
     Serial.print(led);
@@ -43,37 +43,36 @@ static void leds_log_pixel(uint8_t led, uint8_t r, uint8_t g, uint8_t b)
         return;
     }
     Serial.print(" = rgb(");
-    Serial.print(r);
+    Serial.print(color.r);
     Serial.print(',');
-    Serial.print(g);
+    Serial.print(color.g);
     Serial.print(',');
-    Serial.print(b);
+    Serial.print(color.b);
     Serial.println(')');
 }
 
 void leds_blackout()
 {
     Serial.println("[led] blackout");
-    led_strip_fill(0, 0, 0);
+    led_strip_fill(LedColors::OFF);
     led_strip_show();
 }
 
-void leds_set_one(uint8_t led, uint8_t r, uint8_t g, uint8_t b)
+void leds_set_one(uint8_t led, LedColor color)
 {
-    leds_log_pixel(led, r, g, b);
-    led_strip_fill(0, 0, 0);
-    led_strip_set(led, r, g, b);
+    leds_log_pixel(led, color);
+    led_strip_fill(LedColors::OFF);
+    led_strip_set(led, color);
     led_strip_show();
 }
 
-void leds_set_two(uint8_t ledA, uint8_t rA, uint8_t gA, uint8_t bA, uint8_t ledB, uint8_t rB,
-                  uint8_t gB, uint8_t bB)
+void leds_set_two(uint8_t ledA, LedColor colorA, uint8_t ledB, LedColor colorB)
 {
-    leds_log_pixel(ledA, rA, gA, bA);
-    leds_log_pixel(ledB, rB, gB, bB);
-    led_strip_fill(0, 0, 0);
-    led_strip_set(ledA, rA, gA, bA);
-    led_strip_set(ledB, rB, gB, bB);
+    leds_log_pixel(ledA, colorA);
+    leds_log_pixel(ledB, colorB);
+    led_strip_fill(LedColors::OFF);
+    led_strip_set(ledA, colorA);
+    led_strip_set(ledB, colorB);
     led_strip_show();
 }
 
@@ -88,8 +87,8 @@ void leds_run_walk_test()
         Serial.print("[led] walk: pixel ");
         Serial.print(i);
         Serial.println(" alone (white)");
-        led_strip_fill(0, 0, 0);
-        led_strip_set(i, 255, 255, 255);
+        led_strip_fill(LedColors::OFF);
+        led_strip_set(i, LedColors::WHITE);
         led_strip_show();
         delay(WALK_STEP_MS);
     }
@@ -104,12 +103,12 @@ void leds_run_scan_animation_test()
     {
         for (int i = 0; i < 3; ++i)
         {
-            leds_set_one(static_cast<uint8_t>(i), 0, 80, 80);
+            leds_set_one(static_cast<uint8_t>(i), LedColors::CYAN);
             delay(SCAN_STEP_MS);
         }
         for (int i = 1; i >= 0; --i)
         {
-            leds_set_one(static_cast<uint8_t>(i), 0, 80, 80);
+            leds_set_one(static_cast<uint8_t>(i), LedColors::CYAN);
             delay(SCAN_STEP_MS);
         }
     }
@@ -120,11 +119,11 @@ void leds_run_success_animation_test()
 {
     /* Mirrors GBox success: green cascade then hold all green */
     Serial.println("[led] success test: green cascade");
-    led_strip_fill(0, 0, 0);
+    led_strip_fill(LedColors::OFF);
     for (int i = 0; i < 3; ++i)
     {
-        leds_log_pixel(static_cast<uint8_t>(i), 0, 100, 0);
-        led_strip_set(static_cast<uint16_t>(i), 0, 100, 0);
+        leds_log_pixel(static_cast<uint8_t>(i), LedColors::GREEN_BRIGHT);
+        led_strip_set(static_cast<uint16_t>(i), LedColors::GREEN_BRIGHT);
         led_strip_show();
         delay(CASCADE_STEP_MS);
     }
@@ -138,12 +137,12 @@ void leds_run_build_error_animation_test()
     Serial.println("[led] build error test: red blink x3");
     for (int i = 0; i < 3; ++i)
     {
-        leds_set_one(LED_BUILD, 150, 0, 0);
+        leds_set_one(LED_BUILD, LedColors::RED);
         delay(FAST_BLINK_ON_MS);
         leds_blackout();
         delay(FAST_BLINK_OFF_MS);
     }
-    leds_set_one(LED_BUILD, 150, 0, 0);
+    leds_set_one(LED_BUILD, LedColors::RED);
     delay(HOLD_MS);
     leds_blackout();
 }
@@ -154,12 +153,12 @@ void leds_run_empty_board_animation_test()
     Serial.println("[led] empty board test: amber blink x2");
     for (int i = 0; i < 2; ++i)
     {
-        leds_set_one(LED_BUILD, 100, 60, 0);
+        leds_set_one(LED_BUILD, LedColors::AMBER);
         delay(SLOW_BLINK_ON_MS);
         leds_blackout();
         delay(SLOW_BLINK_OFF_MS);
     }
-    leds_set_one(LED_BUILD, 100, 60, 0);
+    leds_set_one(LED_BUILD, LedColors::AMBER);
     delay(HOLD_MS);
     leds_blackout();
 }
@@ -170,12 +169,12 @@ void leds_run_rf_error_animation_test()
     Serial.println("[led] rf error test: red blink x3, green+red hold");
     for (int i = 0; i < 3; ++i)
     {
-        leds_set_one(LED_RADIO, 150, 0, 0);
+        leds_set_one(LED_RADIO, LedColors::RED);
         delay(FAST_BLINK_ON_MS);
         leds_blackout();
         delay(FAST_BLINK_OFF_MS);
     }
-    leds_set_two(LED_STATE, 0, 80, 0, LED_RADIO, 150, 0, 0);
+    leds_set_two(LED_STATE, LedColors::GREEN, LED_RADIO, LedColors::RED);
     delay(HOLD_MS);
     leds_blackout();
 }
@@ -189,13 +188,13 @@ void leds_run_channel_order_test(uint8_t led)
     Serial.print("[led] channel order test: pure R, G, B on LED ");
     Serial.println(led);
     Serial.println("[led] expected: RED now, then GREEN, then BLUE");
-    leds_set_one(led, 255, 0, 0);
+    leds_set_one(led, LedColors::RED_PURE);
     Serial.println("[led] -> this must be RED (if not: channel order wrong)");
     delay(CHANNEL_HOLD_MS);
-    leds_set_one(led, 0, 255, 0);
+    leds_set_one(led, LedColors::GREEN_PURE);
     Serial.println("[led] -> this must be GREEN");
     delay(CHANNEL_HOLD_MS);
-    leds_set_one(led, 0, 0, 255);
+    leds_set_one(led, LedColors::BLUE_PURE);
     Serial.println("[led] -> this must be BLUE");
     delay(CHANNEL_HOLD_MS);
     leds_blackout();

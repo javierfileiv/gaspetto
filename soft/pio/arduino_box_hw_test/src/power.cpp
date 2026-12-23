@@ -206,7 +206,7 @@ void power_run_deep_sleep_test()
     {
         for (uint16_t led = 0; led < APA_PIXEL_COUNT; ++led)
         {
-            leds_set_one(static_cast<uint8_t>(led), 0, 100, 0);
+            leds_set_one(static_cast<uint8_t>(led), LedColors::GREEN_BRIGHT);
         }
         leds_blackout();
         delay(150);

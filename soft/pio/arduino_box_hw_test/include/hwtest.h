@@ -3,6 +3,7 @@
  * constants and functions each module exposes to the others. Not a
  * library API: everything here is specific to this bench application */
 #include "CommandPacket.h"
+#include "led_strip.h"
 #include "piece_thresholds.h"
 #include "pin_definitions.h"
 
@@ -251,9 +252,8 @@ constexpr uint16_t APA_PIXEL_COUNT = APA_LED_COUNT;
  * rail is up and settled (the APA106 ignores frames while unpowered) */
 void leds_begin();
 void leds_blackout();
-void leds_set_one(uint8_t led, uint8_t r, uint8_t g, uint8_t b);
-void leds_set_two(uint8_t ledA, uint8_t rA, uint8_t gA, uint8_t bA, uint8_t ledB, uint8_t rB,
-                  uint8_t gB, uint8_t bB);
+void leds_set_one(uint8_t led, LedColor color);
+void leds_set_two(uint8_t ledA, LedColor colorA, uint8_t ledB, LedColor colorB);
 void leds_run_walk_test();
 void leds_run_scan_animation_test();
 void leds_run_success_animation_test();

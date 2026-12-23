@@ -108,11 +108,11 @@ void otaLedTick(uint32_t received, uint32_t total)
 
     const bool pulse = ((now / 250U) % 2U) == 0U;
 
-    led_strip_fill(0, 0, 0);
+    led_strip_fill(LedColors::OFF);
 
     if (total == 0) {
         /* Header not parsed yet: one pulsing pixel says the relay is alive */
-        led_strip_set(2, 0, 0, pulse ? 140 : 30);
+        led_strip_set(2, pulse ? LedColors::BLUE_BRIGHT : LedColors::BLUE_DIM);
         led_strip_show();
         return;
     }
@@ -123,11 +123,12 @@ void otaLedTick(uint32_t received, uint32_t total)
     }
 
     for (uint32_t i = 0; i < filled; ++i) {
-        led_strip_set(static_cast<uint16_t>(LED_STRIP_COUNT - 1U - i), 0, 0, 120);
+        led_strip_set(static_cast<uint16_t>(LED_STRIP_COUNT - 1U - i), LedColors::BLUE);
     }
 
     if (filled < LED_STRIP_COUNT) {
-        led_strip_set(static_cast<uint16_t>(LED_STRIP_COUNT - 1U - filled), 0, 0, pulse ? 180 : 40);
+        led_strip_set(static_cast<uint16_t>(LED_STRIP_COUNT - 1U - filled),
+                      pulse ? LedColors::BLUE_BRIGHT : LedColors::BLUE_DIM);
     }
 
     led_strip_show();
@@ -150,7 +151,7 @@ void runOtaRelay()
 
     LOGLN(accepted ? "OTA relay: image accepted, the car restarts." :
                      "OTA relay: image not accepted.");
-    led_strip_fill(0, 0, 0);
+    led_strip_fill(LedColors::OFF);
     led_strip_show();
 }
 
