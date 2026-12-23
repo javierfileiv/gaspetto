@@ -14,7 +14,7 @@ class RadioController;
 /* Stay awake this long after the last program/activity before entering STOP;
  * tests and bench runs can override the timeout with a build define */
 #ifndef GCAR_SLEEP_AFTER_MS
-#define GCAR_SLEEP_AFTER_MS (4UL * MSEC_TO_MIN)
+#define GCAR_SLEEP_AFTER_MS (1UL * MSEC_TO_MIN)
 #endif
 
 /* Periodic STOP sleep for the car: the RTC wakes it to listen for the Box's
