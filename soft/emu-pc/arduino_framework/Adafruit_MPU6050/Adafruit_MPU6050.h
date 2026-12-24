@@ -101,6 +101,21 @@ public:
         filter_bandwidth = bandwidth;
     }
 
+    mpu6050_accel_range_t getAccelerometerRange()
+    {
+        return accel_range;
+    }
+
+    mpu6050_gyro_range_t getGyroRange()
+    {
+        return gyro_range;
+    }
+
+    mpu6050_bandwidth_t getFilterBandwidth()
+    {
+        return filter_bandwidth;
+    }
+
     bool getEvent(sensors_event_t *accel, sensors_event_t *gyro, sensors_event_t *temp)
     {
         if (has_csv_samples()) {

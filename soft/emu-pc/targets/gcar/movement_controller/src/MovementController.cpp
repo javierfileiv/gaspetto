@@ -380,6 +380,8 @@ void MovementController::checkTelemetry()
         LOG(_imu.gyroZDeg(), 1);
         LOG(F(" dt="));
         LOG(_imu.sampleDtSeconds(), 4);
+        LOG(F(" accel="));
+        LOG(_imu.accelMagnitude(), 2);
         LOGLN();
         telemetryCallback(telemetry);
         lastTelemetryMs = currentTime;

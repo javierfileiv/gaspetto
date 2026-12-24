@@ -41,5 +41,9 @@ public:
     {
         return 0.0f;
     }
+    virtual float accelMagnitude() const
+    {
+        return 0.0f;
+    }
     virtual void zeroYaw() = 0;
 };

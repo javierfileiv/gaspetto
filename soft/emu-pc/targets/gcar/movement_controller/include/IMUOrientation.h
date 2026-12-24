@@ -56,6 +56,10 @@ public:
     {
         return lastDtSeconds;
     }
+    float accelMagnitude() const override
+    {
+        return lastAccelMagnitude;
+    }
 
     void zeroYaw() override
     {
@@ -65,6 +69,8 @@ public:
 private:
     Adafruit_MPU6050 mpu;
     Offsets offsets;
+    uint8_t address_ = IMU_I2C_ADDR;
+    TwoWire *bus_ = nullptr;
 
     /* Simple complementary filter parameters. */
     const float alpha = 0.96f; /* gyro weight. */
@@ -75,6 +81,9 @@ private:
     float lastGyroZDeg{ 0 };
     float lastRawGyroZDeg{ 0 };
     float lastDtSeconds{ 0 };
+    float lastAccelMagnitude{ 0 };
     float gyroZBias{ 0 };
     bool lastGyroSpike{ false };
+    uint8_t zeroSampleCount{ 0 };
+    uint32_t lastRecoveryMs{ 0 };
 };
