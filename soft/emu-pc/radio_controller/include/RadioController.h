@@ -22,6 +22,8 @@ class RadioController : public Log {
 public:
     using OtaHandler = void (*)(const OtaPacket &packet);
     using ProgramDoneHandler = void (*)(void);
+    /* Fill the payload fields of a Status answer; the radio stamps the tag */
+    using StatusProvider = void (*)(CarStatusPacket &packet);
 
     RadioController(RF24 &radio, EventQueue *gaspettoQueue, const uint8_t writing_addr[5],
                     const uint8_t reading_addr[5]);
@@ -44,6 +46,24 @@ public:
     /** setProgramDoneHandler(): Install the receiver of the car's end of
      * program notice; null ignores it */
     void setProgramDoneHandler(ProgramDoneHandler handler);
+
+    /** setStatusProvider(): Install the builder that answers a StatusRequest
+     * with this device's state; null ignores the request */
+    void setStatusProvider(StatusProvider provider);
+
+    /** carStatusSequence(): increments on every received Status packet, so a
+     * requester can wait for a fresh answer instead of an old cached one */
+    uint32_t carStatusSequence() const
+    {
+        return carStatusSeq;
+    }
+
+    /** carStatus(): the last car status answer received; only valid once
+     * carStatusSequence() is non-zero */
+    const CarStatusPacket &carStatus() const
+    {
+        return peerStatus;
+    }
 
     /** setLogPeerPrefix(): Name the device whose log lines arrive on the
      * radio, so they can be told apart from this device's own lines */
@@ -134,6 +154,9 @@ private:
     /* Answer a VersionRequest with this build's identity */
     void respondVersion();
 
+    /* Answer a StatusRequest with the installed provider, when any */
+    void respondStatus();
+
     RF24 &_radio;
     uint8_t writing_addr[5];
     uint8_t reading_addr[5];
@@ -141,7 +164,10 @@ private:
     EventQueue *gaspettoQueue;
     OtaHandler otaHandler = nullptr;
     ProgramDoneHandler programDoneHandler = nullptr;
+    StatusProvider statusProvider = nullptr;
     const char *logPeerPrefix = nullptr;
+    CarStatusPacket peerStatus = {};
+    uint32_t carStatusSeq = 0;
     bool otaWarningShown = false;
     bool radioQuiet = false;
     bool radioUnavailable = false;

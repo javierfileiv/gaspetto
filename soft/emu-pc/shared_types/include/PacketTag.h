@@ -19,4 +19,6 @@ enum class PacketTag : uint8_t {
     Version = 0x85,
     ProgramDone = 0x86,
     Program = 0x87,
+    StatusRequest = 0x88,
+    Status = 0x89,
 };

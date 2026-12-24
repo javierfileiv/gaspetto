@@ -467,6 +467,114 @@ TEST(GBoxFsmTest, WorkReadsARadioPacketWithoutAnsweringTelemetry)
     EXPECT_EQ(rig.box.getCurrentState(), &rig.idleState);
 }
 
+TEST(GBoxFsmTest, StateCommandPrintsBoxSpiRadioAndAds)
+{
+    BoxTestRig rig;
+
+    testing::internal::CaptureStdout();
+    rig.box.printState();
+    const std::string out = testing::internal::GetCapturedStdout();
+
+    EXPECT_NE(out.find("Box: state=IDLE, system=OK, scan=no, program=idle"), std::string::npos);
+    EXPECT_NE(out.find("Box SPI: OK (nRF24 register read)"), std::string::npos);
+    EXPECT_NE(out.find("Box radio: OK, quiet=no, link=Unknown, no answer yet"), std::string::npos);
+    EXPECT_NE(out.find("Box I2C1: 0x4B=OK 0x48=OK 0x4A=OK 0x49=OK"), std::string::npos);
+    EXPECT_NE(out.find("Box I2C3: 0x4A=OK"), std::string::npos);
+}
+
+TEST(GBoxFsmTest, StateCommandReflectsActiveBoxFlags)
+{
+    BoxTestRig rig;
+    ProgramPacket packet = {};
+
+    packet.mainCount = 1;
+    packet.main[0] = static_cast<uint8_t>(CommandId::MOTOR_FORWARD);
+
+    EXPECT_CALL(rig.mockRf24, _stopListening());
+    EXPECT_CALL(rig.mockRf24, _startWrite(_, sizeof(ProgramPacket), false)).WillOnce(Return(true));
+    EXPECT_CALL(rig.mockRf24, _txStandBy(_, _)).WillOnce(Return(true));
+    EXPECT_CALL(rig.mockRf24, _startListening());
+    ASSERT_TRUE(rig.box.sendProgram(packet));
+    EXPECT_CALL(rig.mockRf24, _stopListening());
+    rig.radioController.setQuiet(true);
+    rig.box.startScanning();
+
+    testing::internal::CaptureStdout();
+    rig.box.printState();
+    std::string out = testing::internal::GetCapturedStdout();
+
+    EXPECT_NE(out.find("scan=yes, program=running"), std::string::npos);
+    EXPECT_NE(out.find("Box radio: OK, quiet=yes"), std::string::npos);
+
+    rig.box.runProgramDoneAnimation();
+    testing::internal::CaptureStdout();
+    rig.box.printState();
+    out = testing::internal::GetCapturedStdout();
+    EXPECT_NE(out.find("program=done"), std::string::npos);
+}
+
+TEST(GBoxFsmTest, StateCommandPrintsTheFreshCarStatus)
+{
+    BoxTestRig rig;
+    CarStatusPacket answer = {};
+
+    answer.tag = static_cast<uint8_t>(PacketTag::Status);
+    answer.state = static_cast<uint8_t>(StateId::PROCESSING);
+    answer.movement = 4;
+    answer.speed = 34;
+    answer.trim = 5;
+    answer.mainQueue = 2;
+    answer.priorityQueue = 1;
+
+    rig.mockRf24.simulateReceivedPacket(1, &answer, sizeof(answer));
+
+    EXPECT_CALL(rig.mockRf24, _available(_)).WillOnce(Return(true));
+    EXPECT_CALL(rig.mockRf24, _read(_, sizeof(CommandPacket)));
+    EXPECT_CALL(rig.mockRf24, _stopListening());
+    EXPECT_CALL(rig.mockRf24, _startWrite(_, sizeof(CarStatusPacket), false))
+            .WillOnce(testing::Invoke([](const void *buf, uint8_t len, bool) {
+                CarStatusPacket request = {};
+                std::memcpy(&request, buf, len);
+                EXPECT_EQ(static_cast<uint8_t>(PacketTag::StatusRequest), request.tag);
+                return true;
+            }));
+    EXPECT_CALL(rig.mockRf24, _txStandBy(_, _)).WillOnce(Return(true));
+    EXPECT_CALL(rig.mockRf24, _startListening());
+
+    microsCounter.store(0);
+    testing::internal::CaptureStdout();
+    ASSERT_TRUE(rig.box.printCarState());
+    const std::string out = testing::internal::GetCapturedStdout();
+
+    EXPECT_NE(out.find("Car: state=PROCESSING, movement=TURN_LEFT, speed=34, trim=5, queues=2/1"),
+              std::string::npos);
+}
+
+TEST(GBoxFsmTest, StateCommandReportsACarThatDoesNotAnswer)
+{
+    BoxTestRig rig;
+
+    EXPECT_CALL(rig.mockRf24, _available(_)).WillRepeatedly(Return(false));
+    EXPECT_CALL(rig.mockRf24, _stopListening()).Times(testing::AnyNumber());
+    EXPECT_CALL(rig.mockRf24, _startWrite(_, sizeof(CarStatusPacket), false))
+            .WillRepeatedly(testing::Invoke([](const void *, uint8_t, bool) {
+                microsCounter.fetch_add(1000U * 1000U);
+                return true;
+            }));
+    EXPECT_CALL(rig.mockRf24, _txStandBy(_, _))
+            .Times(testing::AnyNumber())
+            .WillRepeatedly(Return(true));
+    EXPECT_CALL(rig.mockRf24, _startListening()).Times(testing::AnyNumber());
+
+    microsCounter.store(0);
+    testing::internal::CaptureStdout();
+    EXPECT_FALSE(rig.box.printCarState());
+    const std::string out = testing::internal::GetCapturedStdout();
+
+    EXPECT_NE(out.find("Car: no answer (status timeout)"), std::string::npos);
+    microsCounter.store(0);
+}
+
 namespace
 {
 void expectProgramSend(BoxTestRig &rig)

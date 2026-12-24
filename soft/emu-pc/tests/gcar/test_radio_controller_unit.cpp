@@ -3,6 +3,7 @@
 #include "FirmwareVersion.h"
 #include "RadioController.h"
 #include "RadioProtocol.h"
+#include "States.h"
 #include "config_radio.h"
 #include "mock_Arduino.h"
 #include "mock_RF24.h"
@@ -63,6 +64,16 @@ protected:
         ASSERT_TRUE(appQueue.IsFull());
     }
 };
+
+void fillTestStatus(CarStatusPacket &packet)
+{
+    packet.state = 1;
+    packet.movement = 4;
+    packet.speed = 34;
+    packet.trim = -5;
+    packet.mainQueue = 2;
+    packet.priorityQueue = 1;
+}
 }
 
 TEST_F(RadioControllerUnitTest, IrqTestEventIsReportedAndNeverQueued)
@@ -273,6 +284,86 @@ TEST_F(RadioControllerUnitTest, ProcessRadioReportsAVersionAnswer)
                                  std::to_string(static_cast<int>(answer.wire));
 
     EXPECT_NE(out.find(expected), std::string::npos);
+}
+
+TEST_F(RadioControllerUnitTest, StatusRequestWithoutProviderIsIgnored)
+{
+    CarStatusPacket request = {};
+    request.tag = static_cast<uint8_t>(PacketTag::StatusRequest);
+
+    EXPECT_CALL(rf, _available(_)).WillOnce(Return(true));
+    EXPECT_CALL(rf, _read(_, sizeof(CarStatusPacket)))
+            .WillOnce(Invoke([&request](void *buf, uint8_t len) {
+                ASSERT_EQ(len, sizeof(CarStatusPacket));
+                std::memcpy(buf, &request, sizeof(request));
+            }));
+    EXPECT_CALL(rf, _startWrite(_, _, _)).Times(0);
+
+    controller.processRadio();
+    EXPECT_EQ(controller.carStatusSequence(), 0U);
+}
+
+TEST_F(RadioControllerUnitTest, StatusRequestIsAnsweredByProvider)
+{
+    CarStatusPacket request = {};
+    request.tag = static_cast<uint8_t>(PacketTag::StatusRequest);
+    controller.setStatusProvider(fillTestStatus);
+
+    EXPECT_CALL(rf, _available(_)).WillOnce(Return(true));
+    EXPECT_CALL(rf, _read(_, sizeof(CarStatusPacket)))
+            .WillOnce(Invoke([&request](void *buf, uint8_t len) {
+                ASSERT_EQ(len, sizeof(CarStatusPacket));
+                std::memcpy(buf, &request, sizeof(request));
+            }));
+
+    EXPECT_CALL(rf, _stopListening());
+    EXPECT_CALL(rf, _startWrite(_, sizeof(CarStatusPacket), false))
+            .WillOnce(Invoke([](const void *buf, uint8_t len, bool) {
+                CarStatusPacket answer = {};
+                std::memcpy(&answer, buf, len);
+                EXPECT_EQ(static_cast<uint8_t>(PacketTag::Status), answer.tag);
+                EXPECT_EQ(1, answer.state);
+                EXPECT_EQ(4, answer.movement);
+                EXPECT_EQ(34, answer.speed);
+                EXPECT_EQ(-5, answer.trim);
+                EXPECT_EQ(2, answer.mainQueue);
+                EXPECT_EQ(1, answer.priorityQueue);
+                return true;
+            }));
+    EXPECT_CALL(rf, _txStandBy(_, _)).WillOnce(Return(true));
+    EXPECT_CALL(rf, _startListening());
+
+    controller.processRadio();
+}
+
+TEST_F(RadioControllerUnitTest, StatusAnswerIsStoredForTheStateCommand)
+{
+    CarStatusPacket answer = {};
+    answer.tag = static_cast<uint8_t>(PacketTag::Status);
+    answer.state = static_cast<uint8_t>(StateId::PROCESSING);
+    answer.movement = 4;
+    answer.speed = 34;
+    answer.trim = -5;
+    answer.mainQueue = 2;
+    answer.priorityQueue = 1;
+
+    EXPECT_CALL(rf, _available(_)).WillOnce(Return(true));
+    EXPECT_CALL(rf, _read(_, sizeof(CarStatusPacket)))
+            .WillOnce(Invoke([&answer](void *buf, uint8_t len) {
+                ASSERT_EQ(len, sizeof(CarStatusPacket));
+                std::memcpy(buf, &answer, sizeof(answer));
+            }));
+
+    controller.processRadio();
+
+    ASSERT_EQ(controller.carStatusSequence(), 1U);
+    EXPECT_EQ(controller.carStatus().state, static_cast<uint8_t>(StateId::PROCESSING));
+    EXPECT_EQ(controller.carStatus().movement, 4);
+    EXPECT_EQ(controller.carStatus().speed, 34);
+    EXPECT_EQ(controller.carStatus().trim, -5);
+    EXPECT_EQ(controller.carStatus().mainQueue, 2);
+    EXPECT_EQ(controller.carStatus().priorityQueue, 1);
+    EXPECT_TRUE(appQueue.IsEmpty());
 }
 
 TEST_F(RadioControllerUnitTest, QuietLeavesTheRadioSilent)

@@ -224,6 +224,14 @@ void RadioController::processRadio()
             }
             break;
         }
+        case PacketTag::StatusRequest:
+            respondStatus();
+            break;
+        case PacketTag::Status: {
+            std::memcpy(&peerStatus, buffer, sizeof(peerStatus));
+            ++carStatusSeq;
+            break;
+        }
         case PacketTag::Program: {
             /* The main sequence and the loop zone it replays: the car turns
              * each marker into the loop commands, so the wire never carries
@@ -309,6 +317,17 @@ void RadioController::respondVersion()
     sendBuffer(&packet, sizeof(packet));
 }
 
+void RadioController::respondStatus()
+{
+    if (statusProvider == nullptr) {
+        return;
+    }
+    CarStatusPacket packet = {};
+    statusProvider(packet);
+    packet.tag = static_cast<uint8_t>(PacketTag::Status);
+    sendBuffer(&packet, sizeof(packet));
+}
+
 void RadioController::sendEvent(Event evt)
 {
     if (radioQueue.IsFull()) {
@@ -388,6 +407,11 @@ void RadioController::setOtaHandler(OtaHandler handler)
 void RadioController::setProgramDoneHandler(ProgramDoneHandler handler)
 {
     programDoneHandler = handler;
+}
+
+void RadioController::setStatusProvider(StatusProvider provider)
+{
+    statusProvider = provider;
 }
 
 void RadioController::setLogPeerPrefix(const char *prefix)

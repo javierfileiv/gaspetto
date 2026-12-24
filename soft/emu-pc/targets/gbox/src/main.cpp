@@ -222,6 +222,11 @@ void handleUsbMaintenanceCommands()
 
                     LOGLN(sent ? "car version request ACKed, the answer follows" :
                                  "car version request FAILED (no ACK)");
+                } else if (commandEqualsIgnoreCase(command, "state") ||
+                           commandEqualsIgnoreCase(command, "status") ||
+                           commandEqualsIgnoreCase(command, "s")) {
+                    gbox.printState();
+                    gbox.printCarState();
                 } else if (commandEqualsIgnoreCase(command, "idle") ||
                            commandEqualsIgnoreCase(command, "i")) {
                     /* Toggle, because the shell must stay reachable while the
@@ -253,7 +258,7 @@ void handleUsbMaintenanceCommands()
                            commandEqualsIgnoreCase(command, "?")) {
                     printFirmwareVersion();
                     LOGLN("USB commands: dfu (d), reset (r), help (h, ?), ver (v), car (c), "
-                          "idle (i), irq (q)");
+                          "state (s), idle (i), irq (q)");
                     LOGLN("OTA: send a 0x01 byte then the image, the port becomes the relay");
                 } else {
                     LOG("Unknown USB command: ");
@@ -352,7 +357,8 @@ void setup()
         delay(10);
     }
     LOGLN("GBox BlackPill boot");
-    LOGLN("USB commands: dfu (d), reset (r), help (h, ?), ver (v), car (c), idle (i)");
+    LOGLN("USB commands: dfu (d), reset (r), help (h, ?), ver (v), car (c), state (s), "
+          "idle (i)");
 #else
     LOGLN("Gaspetto Box Initialized");
     LOGLN("Starting up...");

@@ -118,6 +118,10 @@ constexpr uint32_t kCarWakePingMs = 200;
 constexpr uint32_t kScanAnimationStepMs = 120;
 /* Sleep indication: blue blinks count down to STOP and confirm the wake */
 constexpr uint32_t kSleepBlinkMs = 150;
+/* The `state` command waits briefly for the car's Status answer after the
+ * wake handshake, repeating the request in case one packet is lost */
+constexpr uint32_t kCarStatusTimeoutMs = 800;
+constexpr uint32_t kCarStatusPingMs = 200;
 
 /* Expected LED behaviour, three APA106 pixels on the strip, bottom to top:
  * - boot health check: the bottom pixel lights solid green when every probe
@@ -194,6 +198,41 @@ bool readSingleEndedWithTimeout(Adafruit_ADS1115 &ads, uint8_t channel, int16_t 
 const char *busName(AdsBus bus)
 {
     return bus == AdsBus::BUS_1 ? "I2C1" : "I2C3";
+}
+
+const char *stateName(StateId state)
+{
+    return state == StateId::PROCESSING ? "PROCESSING" : "IDLE";
+}
+
+const char *linkStateName(LinkMonitor::State state)
+{
+    switch (state) {
+    case LinkMonitor::State::Alive:
+        return "Alive";
+    case LinkMonitor::State::Lost:
+        return "Lost";
+    case LinkMonitor::State::Unknown:
+    default:
+        return "Unknown";
+    }
+}
+
+const char *movementName(uint8_t movement)
+{
+    switch (movement) {
+    case 1:
+        return "FORWARD";
+    case 2:
+        return "BACKWARD";
+    case 3:
+        return "TURN_RIGHT";
+    case 4:
+        return "TURN_LEFT";
+    case 0:
+    default:
+        return "IDLE";
+    }
 }
 }
 
@@ -571,11 +610,138 @@ void GBox::configurePins()
     pinMode(PIN_WAKE_BUTTON, INPUT_PULLUP);
 }
 
+void GBox::printState()
+{
+    const uint32_t now = millis();
+
+    LOG(F("Box: state="));
+    LOG(stateName(getCurrentStateId()));
+    LOG(F(", system="));
+    LOG(systemOk_ ? F("OK") : F("FAIL"));
+    LOG(F(", scan="));
+    LOG(isScanning_ ? F("yes") : F("no"));
+    LOG(F(", program="));
+    if (programRunning_) {
+        LOG(F("running"));
+    } else if (programDone_) {
+        LOG(F("done"));
+    } else {
+        LOG(F("idle"));
+    }
+    LOGLN();
+
+    const bool spiOk = _ctx.radioController != nullptr && _ctx.radioController->isChipConnected();
+    LOG(F("Box SPI: "));
+    LOGLN(spiOk ? F("OK (nRF24 register read)") : F("FAIL (nRF24 no answer)"));
+
+    const bool quiet = _ctx.radioController != nullptr && _ctx.radioController->isQuiet();
+    LOG(F("Box radio: "));
+    LOG(spiOk ? F("OK") : F("FAIL"));
+    LOG(F(", quiet="));
+    LOG(quiet ? F("yes") : F("no"));
+    LOG(F(", link="));
+    LOG(linkStateName(linkMonitor_.state()));
+    const uint32_t answerMs = linkMonitor_.lastAnswerMs();
+    if (answerMs == 0) {
+        LOGLN(F(", no answer yet"));
+    } else {
+        LOG(F(", last answer "));
+        LOG(now - answerMs);
+        LOGLN(F(" ms ago"));
+    }
+
+    /* The sensor rail is off while idle: bring it up and let the ADS modules
+     * settle before probing each address, then release it again */
+    setSensorRail(true);
+    delayMs(250);
+    recoverAdsBus(AdsBus::BUS_1);
+    constexpr uint8_t kI2c1Addresses[] = { 0x4B, 0x48, 0x4A, 0x49 };
+
+    LOG(F("Box I2C1:"));
+    for (uint8_t address : kI2c1Addresses) {
+        Wire.beginTransmission(address);
+        const bool ok = Wire.endTransmission() == 0;
+        LOG(F(" 0x"));
+        LOG(address, HEX);
+        LOG(ok ? F("=OK") : F("=FAIL"));
+    }
+    LOGLN();
+
+#ifdef ARDUINO
+    const bool i2c3Ok = i2c3_bb_probe(0x4A);
+#else
+    const bool i2c3Ok = true;
+#endif
+    LOG(F("Box I2C3: 0x4A="));
+    LOGLN(i2c3Ok ? F("OK") : F("FAIL"));
+    setSensorRail(false);
+}
+
+void GBox::printCarStatus(const CarStatusPacket &status)
+{
+    LOG(F("Car: state="));
+    LOG(stateName(static_cast<StateId>(status.state)));
+    LOG(F(", movement="));
+    LOG(movementName(status.movement));
+    LOG(F(", speed="));
+    LOG(static_cast<int>(status.speed));
+    LOG(F(", trim="));
+    LOG(static_cast<int>(status.trim));
+    LOG(F(", queues="));
+    LOG(static_cast<int>(status.mainQueue));
+    LOG(F("/"));
+    LOGLN(static_cast<int>(status.priorityQueue));
+}
+
+bool GBox::printCarState()
+{
+    if (_ctx.radioController == nullptr) {
+        LOGLN(F("Car: radio controller unavailable"));
+        return false;
+    }
+
+    if (!waitCarAwake()) {
+        LOGLN(F("Car: no answer (wake timeout)"));
+        return false;
+    }
+
+    const uint32_t previous = _ctx.radioController->carStatusSequence();
+    const uint32_t started = millis();
+    uint32_t lastRequest = started - kCarStatusPingMs;
+
+    while ((millis() - started) < kCarStatusTimeoutMs) {
+        const uint32_t now = millis();
+
+        if ((now - lastRequest) >= kCarStatusPingMs) {
+            CarStatusPacket request = {};
+
+            lastRequest = now;
+            request.tag = static_cast<uint8_t>(PacketTag::StatusRequest);
+            _ctx.radioController->sendBuffer(&request, sizeof(request));
+        }
+
+        _ctx.radioController->processRadio();
+        if (_ctx.radioController->carStatusSequence() != previous) {
+            printCarStatus(_ctx.radioController->carStatus());
+            return true;
+        }
+        delayMs(1);
+    }
+
+    LOGLN(F("Car: no answer (status timeout)"));
+    return false;
+}
+
 void GBox::setSensorRailEnabled(bool enabled)
 {
-    digitalWrite(PIN_MOSFET_3V3_SENSORS, enabled ? LOW : HIGH);
+    setSensorRail(enabled);
     LOG(enabled ? "3.3V sensor rail ON" : "3.3V sensor rail OFF");
     LOGLN();
+}
+
+void GBox::setSensorRail(bool enabled)
+{
+    digitalWrite(PIN_MOSFET_3V3_SENSORS, enabled ? LOW : HIGH);
 }
 
 void GBox::setLedRailEnabled(bool enabled)

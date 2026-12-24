@@ -100,6 +100,19 @@ void onProgramDone()
     LOGLN(F("ProgramDone never acknowledged"));
 }
 
+/* The box's `state` command asks for this snapshot: unlike periodic telemetry
+ * it is answered on demand and carries the FSM and queue state as well */
+void buildCarStatus(CarStatusPacket &packet)
+{
+    const TelemetryPacket telemetry = carMovementController.buildTelemetryPacket();
+
+    packet.state = static_cast<uint8_t>(gcar.getCurrentStateId());
+    packet.movement = telemetry.state;
+    packet.speed = telemetry.speed;
+    packet.trim = telemetry.trim;
+    packet.mainQueue = static_cast<uint8_t>(eventQueue.GetSize());
+}
+
 void ISR(void)
 {
 #ifndef ARDUINO
@@ -149,6 +162,7 @@ void setup()
     gcar.setProgramDoneCallback(onProgramDone);
     radioControllerCar.setOtaHandler(onOtaPacket);
     radioControllerCar.setLogPeerPrefix("[BOX] ");
+    radioControllerCar.setStatusProvider(buildCarStatus);
     LOGLN(F("GCar init begin"));
     gcar.init(StateId::IDLE);
 

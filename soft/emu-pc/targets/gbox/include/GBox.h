@@ -36,6 +36,7 @@ struct AdsRouteInfo {
 };
 
 using BoxActiveObject = GenericActiveObject<StateId, Event, BOX_MAX_STATES>;
+struct CarStatusPacket;
 class GBox : public BoxActiveObject {
 public:
     /** GBox(): Constructor for the GBox class.
@@ -100,6 +101,12 @@ public:
     {
         return programRunning_;
     }
+
+    /* Print the box state, then live SPI/radio and I2C ADS probes */
+    void printState();
+
+    /* Ask the car for a Status packet and print it; false on timeout */
+    bool printCarState();
     bool sendClearQueueCommand();
     /* Black out the strip and release both rails before jumping to the ROM
      * bootloader, whose hand-over does not reset the GPIO configuration */
@@ -130,6 +137,8 @@ private:
     bool waitCarAwake();
     void configurePins();
     void setLedRailEnabled(bool enabled);
+    void setSensorRail(bool enabled);
+    void printCarStatus(const CarStatusPacket &status);
     void blackoutLeds();
     void runSleepWarningAnimation();
     void runWakeAnimation();
