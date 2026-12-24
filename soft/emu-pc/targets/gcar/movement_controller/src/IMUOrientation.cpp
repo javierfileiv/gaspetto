@@ -112,6 +112,7 @@ void IMUOrientation::update()
     unsigned long now = micros();
     float dt = (now - prevMicros) / 1000000.0f;
     prevMicros = now;
+    lastDtSeconds = dt;
     // Apply offsets
     float ax = a.acceleration.x - offsets.accX;
     float ay = a.acceleration.y - offsets.accY;
@@ -119,6 +120,7 @@ void IMUOrientation::update()
     float gx = (g.gyro.x - offsets.gyroX) * RAD_TO_DEG; // deg/s
     float gy = (g.gyro.y - offsets.gyroY) * RAD_TO_DEG;
     float rawGz = (g.gyro.z - offsets.gyroZ) * RAD_TO_DEG;
+    lastRawGyroZDeg = rawGz;
 
     // Spike rejection
     bool spike = fabs(rawGz) > IMU_GYROZ_SPIKE_REJECT_DEG_S;

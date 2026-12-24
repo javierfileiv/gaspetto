@@ -48,6 +48,14 @@ public:
     {
         return lastGyroZDeg;
     }
+    float rawGyroZDeg() const override
+    {
+        return lastRawGyroZDeg;
+    }
+    float sampleDtSeconds() const override
+    {
+        return lastDtSeconds;
+    }
 
     void zeroYaw() override
     {
@@ -65,6 +73,8 @@ private:
     float rollDeg{ 0 }, pitchDeg{ 0 }, yawDeg{ 0 };
     unsigned long prevMicros{ 0 };
     float lastGyroZDeg{ 0 };
+    float lastRawGyroZDeg{ 0 };
+    float lastDtSeconds{ 0 };
     float gyroZBias{ 0 };
     bool lastGyroSpike{ false };
 };

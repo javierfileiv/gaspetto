@@ -32,5 +32,14 @@ public:
     virtual float pitch() const = 0;
     virtual float yaw() const = 0;
     virtual float gyroZDeg() const = 0;
+    /* Diagnostic values: raw rate before spike/bias and the integration step */
+    virtual float rawGyroZDeg() const
+    {
+        return 0.0f;
+    }
+    virtual float sampleDtSeconds() const
+    {
+        return 0.0f;
+    }
     virtual void zeroYaw() = 0;
 };
