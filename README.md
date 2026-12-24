@@ -26,29 +26,40 @@ and a small robot car executes it.
 - `FORWARD`, `BACKWARD`, `TURN_RIGHT`, `TURN_LEFT` — movement commands
 - `LOOP_CALL` — replays the loop zone right where it sits
 
-The board has two zones: the main zone and the loop zone. Pieces in
+The board has two zones: 12 main slots and 8 loop slots. Pieces in
 the loop zone are not run directly; each LOOP_CALL piece in the main
-zone replays them at that point in the program. With a full loop zone,
-up to three LOOP_CALLs fit in one program. There is no STOP piece —
-the car stops by itself when the program ends.
+zone replays them at that point in the program. The wire sends both
+zones once and the car expands each marker into its queue. A full board
+can hold up to 12 LOOP_CALL markers and run up to `12 × 8 = 96`
+commands. There is no STOP piece — the car stops by itself when the
+program ends.
 
 ### The Lights
 
-Three LEDs on the Box speak a small language:
+Three pixels on a vertical APA106 strip speak a small language, bottom to
+top: the board/build pixel, the car pixel and the link pixel.
 
-- on startup, the left LED lights green when every part of the Box is
-  healthy, or red if something is wrong
-- while the board is scanned, a cyan dot bounces across the three LEDs
-- when the program is accepted, green lights flow from left to right
-  and all three stay green while the car runs
-- if the pieces make an invalid program, the right LED blinks red and
-  stays lit
-- if the board is empty, the right LED blinks amber and stays lit
-- if the car could not be reached, the center LED blinks red and stays
-  lit next to the green left LED
+- on startup, the bottom pixel lights green when every part of the Box is
+  healthy, or red if something is wrong, then goes off after about 1.5 s
+- while the board is scanned, a cyan dot bounces across the three pixels
+- when the program is accepted, the top pixel flashes green, then the middle
+  pixel blinks yellow while the car runs
+- when the car reports the end of the program, all three pixels pulse green
+  twice and hold green for about 1.5 s; the middle pixel then stays green
+  in idle until the next scan or program
+- if the pieces make an invalid program, the bottom pixel blinks red three
+  times and holds red for about 3 s
+- if the board is empty, the bottom pixel blinks amber twice and holds amber
+  for about 3 s
+- if the car could not be reached, the top pixel blinks red three times and
+  holds red while the bottom pixel stays green
+- the top pixel is the link indicator: blinking green while alive, steady
+  amber before the first answer and steady red when lost; it stays steady
+  green or red while a program runs
 
-In all end cases the pattern holds for about a minute, then the Box
-goes quiet to save power until the next button press.
+Terminal patterns hold for about 3 s, then the Box returns to its idle status
+panel. The Box enters STOP after 10 minutes without activity and wakes on its
+button.
 
 ### A Round Of Play
 
@@ -56,7 +67,9 @@ goes quiet to save power until the next button press.
 2. Press the Box button
 3. The Box scans the board, builds the program and sends it to the car
 4. The car executes the moves in order
-5. Pressing the button again stops the car and empties the program
+5. Pressing the button during a scan aborts it and clears the car queue; in
+   idle it starts a new scan. If a program is already running, a new program is
+   appended to the car queue.
 
 ## Repository Layout
 
@@ -141,12 +154,14 @@ itself through its serial DFU command.
 ./tools/gaspetto_link.py --port /dev/ttyUSB0   # NrfLink console
 ./tools/gaspetto_link.py --port /dev/ttyACM0   # box console
 ./tools/gaspetto_link.py --ota                 # car firmware over the radio
-./tools/gaspetto_link.py --gcar                # car firmware over direct USB DFU
+./tools/gaspetto_link.py --gcar                # car firmware through ROM DFU
 ./tools/gaspetto_link.py --box                 # box firmware over USB DFU
 ```
 
 On the box CDC, `Ctrl-T` then `b` or `h` builds and flashes the GBox or the
-`hw_test` bench and returns to the same console. See
+`hw_test` bench and returns to the same console. The box USB shell also has
+`state`/`s` for box/car diagnostics and `keys`/`k` for sending NrfLink-style
+commands from the keyboard. See
 [tools/gaspetto_link.md](tools/gaspetto_link.md) for the modes, options,
 environment variables and the transfer details. `GASPETTO_LINK_PORT` overrides
 the default port; the older `GCAR_NRF_PORT` still works.
@@ -258,13 +273,13 @@ Auto-sent every 500ms during movement, shown on the sender (throttled to 1/10). 
 
 Format:
 ```
-3245 W50 Y=2.3 e=0.5 Kp=2.000 Ki=0.010 Kd=0.010 O=0
+3245 FWD37 Y=2.3 e=0.5 Kp=2.000 Ki=0.000 Kd=0.000 O=0
 ```
 
 | Field | Meaning |
 |-------|---------|
-| `3234` | Timestamp (millis) |
-| `W50` | State (IDL/FWD/BWD/TL/TR) + speed |
+| `3245` | Timestamp (millis) |
+| `FWD37` | State (`IDL`/`FWD`/`BWD`/`TL`/`TR`) + speed |
 | `Y` | Current yaw (degrees) |
 | `e` | Yaw error (`targetYaw - yaw`) |
 | `Kp/Ki/Kd` | PID gains |

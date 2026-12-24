@@ -3,13 +3,13 @@
 `tools/gaspetto_link.py` is the PC side of the Gaspetto serial link. It talks to
 the NrfLink, to the box, or to both depending on the mode, and it covers a
 plain console plus flashing the NrfLink over its USB serial port, the car over
-the radio or through its direct USB DFU, and the box or bench over USB DFU.
+the radio or through its ROM DFU, and the box or bench over USB DFU.
 
 ```bash
 ./tools/gaspetto_link.py                      # console on the default port
 ./tools/gaspetto_link.py --port /dev/ttyUSB0  # NrfLink console
 ./tools/gaspetto_link.py --ota                # car firmware over the radio
-./tools/gaspetto_link.py --gcar               # car firmware over direct USB DFU
+./tools/gaspetto_link.py --gcar               # car firmware through ROM DFU
 ./tools/gaspetto_link.py --car-swd --boot     # car bootloader + app over SWD
 ./tools/gaspetto_link.py --box                # box firmware over USB DFU
 ./tools/gaspetto_link.py --hw-test            # bench firmware over USB DFU
@@ -83,10 +83,11 @@ The relay on the port, the NrfLink or the GBox, turns a binary stream from its
 serial port into OTA packets. `--ota` rebuilds `GCar_pio` first, streams the
 image, then listens for the car's boot logs over the radio.
 
-Before streaming, the tool sends the single `?` key all three firmwares accept
-and parses the identity line (`GBox firmware build ...`, `NrfLink firmware
-build ...` or `hw-test firmware build ...`), so it knows which relay it is
-talking to even when both are CDC ports. A GBox keeps its interactive console
+Before streaming, the tool sends `q\n` to leave GBox keyboard mode if it is
+active, then the `?` key all three firmwares accept and parses the identity
+line (`GBox firmware build ...`, `NrfLink firmware build ...` or `hw-test
+firmware build ...`), so it knows which relay it is talking to even when both
+are CDC ports. A GBox keeps its interactive console
 after the OTA until `Ctrl-]`; an NrfLink uses a timed log window of `--logs N`
 seconds (`10` s by default) and exits automatically. `--stay` forces the
 interactive console, `--no-stay` forces the timed window on GBox, and `--logs N`

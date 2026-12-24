@@ -9,7 +9,7 @@ The GBox programming board reads 20 piece slots through five ADS1115 ADCs and dr
 - **Health cycle** (`h`) — power rails, five ADS1115 probes and the NRF24 radio are exercised; each probe change is reported as it happens, and the APA106 animations run from the LED menu instead
 - **Calibration** (`s`, `m`, `f`, `T`, `V`) — captures how the positive hall sensor reads each actual piece, used to derive and validate the per-slot threshold table
 
-The production and test firmware must agree on thresholds, so both read the same header `soft/emu-pc/targets/gbox/include/piece_thresholds.h` (symlinked into this project's `include/`). Both tables live in that header: production `GBox.cpp` still decodes with the legacy global defines, while this firmware decodes with the per-slot rows. Porting production to the per-slot scan and dropping the legacy defines is a planned separate step.
+The production and test firmware must agree on thresholds, so both read the same header `soft/emu-pc/targets/gbox/include/piece_thresholds.h` (symlinked into this project's `include/`). Both decode through the per-slot rows via `piece_decode()` from `piece_decode.h`: production `GBox.cpp` uses the same table as this firmware.
 
 ## Runtime Applications
 
@@ -64,18 +64,18 @@ Continuous readout of one slot while you work it, ~5 readings per second:
 
 ```text
 5m          # monitor slot 5 (the slot number is required)
-   [ADS module 2/5: I2C1 0x49, slot 5 = channel 1/4]
+   [ADS module 2/5: I2C1 0x48, slot 5 = channel 1/4]
    slot 5: raw=14025 min=14019 max=14027  TURN_RIGHT
    slot 5: raw=14026 min=14019 max=14027  TURN_RIGHT
    slot 5: raw=14024 min=14019 max=14027  TURN_RIGHT
    slot 5: raw=14025 min=14019 max=14027  TURN_RIGHT
-   [ADS module 2/5: I2C1 0x49, slot 5 = channel 1/4]
+   [ADS module 2/5: I2C1 0x48, slot 5 = channel 1/4]
    slot 5: raw=14025 min=14019 max=14027  TURN_RIGHT
    ...
 <any key>   # stop, prints a summary (n, mean, min, max, span)
 ```
 
-The readouts are grouped by four — one header per group reminds which ADS module and channel the slot sits on. Each line ends with the piece this slot's **compiled row** decodes right now (the same table the scan and the future production decode use, so a zeroed or stale row honestly shows `INVALID`/the wrong label — it reflects the firmware, not the RAM clusters). The running `min`/`max` are the point of the tool:
+The readouts are grouped by four — one header per group reminds which ADS module and channel the slot sits on. Each line ends with the piece this slot's **compiled row** decodes right now (the same table the scan and the production decode use, so a zeroed or stale row honestly shows `INVALID`/the wrong label — it reflects the firmware, not the RAM clusters). The running `min`/`max` are the point of the tool:
 
 - **Clamp check**: a max pinned near the top of the scale (~26400 on the 3V3 rail) means the 49E hall output is saturated — the piece is too strong or too close, not "reading high". Fix the physics (more air gap, glue spacer under the magnet), not the code
 - **Variance check**: span across a settled reading set shows the class spread; keep it well below the distance to the next class's range when pasting thresholds
@@ -83,7 +83,7 @@ The readouts are grouped by four — one header per group reminds which ADS modu
 - **Stop drains the burst**: the key that stops the monitor also drops the rest of the serial burst typed while it ran, so a command typed mid-monitor must be retyped once the monitor has unwound
 - **Self-recovery**: a failed read re-inits the module (I2C1 bus restart + begin, I2C3 bit-bang re-init) and retries the read once — the `[RECOVERED]`/`[WARN]` line tells which bus healed
 
-## Slot Frozen Monitor (`x`)
+## Slot Frozen Monitor (`f`)
 
 One clean, self-contained measurement per keystroke: the monitor waits
 **without sampling**, and a SPACE opens a fixed 3 s window whose stats print
@@ -91,7 +91,7 @@ as a single line. Made for orientation sweeps, where rotating the piece
 between two measures would poison a running min/max.
 
 ```text
-5x          # frozen monitor on slot 5 (the slot number is required)
+5f          # frozen monitor on slot 5 (the slot number is required)
             # waits silently: nothing is read or accumulated
 <SPACE>     # measurement window: continuous reads for 3 s, then one line
    slot 5: n=9 mean=11342 min=11336 max=11358 span=22  TURN_LEFT
@@ -270,7 +270,7 @@ The journal holds 272 records of 12 bytes, well under the 8 kB page, and a fresh
 The radio link check: one key runs the whole chain production GBox runs when
 it validates a program, without running GBox itself.
 
-1. **Scan** — one mean reading per slot, decoded by `pieceForRaw`, the
+1. **Scan** — one mean reading per slot, decoded by `piece_decode()`, the
    single threshold walk every consumer of this firmware uses (monitors,
    scan and send cannot disagree). The walk **stops at the first `EMPTY`**:
    the pieces are a contiguous run, so an empty slot ends the sequence and
@@ -280,7 +280,7 @@ it validates a program, without running GBox itself.
    program.
 2. **Build** — `buildProgramFromPieces` from `shared_types/PieceProgram`
    (symlinked here), the very function the production GBox links
-3. **Send** — the resulting 32-byte `CommandPacket` on the `_car_` pipe
+3. **Send** — the resulting 32-byte `ProgramPacket` on the `_car_` pipe
 
 The chip is set up exactly like production `RadioController::begin()`: PA
 level and data rate from `config_radio.h` (1 MBps), 5-byte address, 32-byte
@@ -295,16 +295,17 @@ p                    # scan + build + transmit (each read raises the 3V3 sensor 
    slot 2: raw=13472  EMPTY
 [send] slot 2 empty: sequence ends here
 [send] no LOOP_CALL in the main zone: loop zone not scanned
-[send] program: 1 command(s) [13]
+[send] program: main=1 [1] loop=0 []
 [send] radio.write 32 bytes -> ACK (car answered)
 ```
 
 The slot lines are the decode itself, so they are the first place to look
 when a run is refused: a slot reading `INVALID` (failed read, uncalibrated
 row or a value outside every band) **aborts the scan where it stands** and
-raises the build-error LEDs, instead of letting a wrong board travel on. A
-payload over 31 commands is refused by `buildProgramFromPieces` the same
-way. The car can never receive more than it can run.
+raises the build-error LEDs, instead of letting a wrong board travel on.
+`buildProgramFromPieces` refuses an invalid piece the same way. The
+`ProgramPacket` carries the 12 main slots and 8 loop slots, and the car
+expands the loop markers into its queue.
 
 The verdict also shows on the LEDs (the 5V rail is raised for the animation
 and put back after, like the LED menu):
@@ -313,7 +314,7 @@ and put back after, like the LED menu):
 |----------|---------|
 | green cascade | the car acknowledged the payload |
 | amber blink | empty board, nothing to send |
-| red blink | build refused (invalid slot or overflow), nothing transmitted |
+| red blink | build refused (invalid slot), nothing transmitted |
 | RF error | transmitted but no ACK: the car is absent or not listening |
 
 ## Car Stream (`e`)
