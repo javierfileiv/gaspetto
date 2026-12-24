@@ -26,7 +26,7 @@ public:
     using StatusProvider = void (*)(CarStatusPacket &packet);
 
     RadioController(RF24 &radio, EventQueue *gaspettoQueue, const uint8_t writing_addr[5],
-                    const uint8_t reading_addr[5]);
+                    const uint8_t reading_addr[5], PriorityEventQueue *priorityQueue = nullptr);
     void init();
     void processRadio();
     void sendEvent(Event evt);
@@ -147,6 +147,9 @@ private:
      * soon as the queue cannot take another one */
     bool enqueueCommands(const uint8_t *commands, uint8_t count);
 
+    /* Route one event to the priority queue or the normal application queue */
+    bool enqueueApplicationEvent(Event evt);
+
     /* Reassemble one received log fragment and print the line once the
      * final piece arrives */
     void handleLogFragment(const uint8_t *buffer);
@@ -162,6 +165,7 @@ private:
     uint8_t reading_addr[5];
     EventQueue radioQueue;
     EventQueue *gaspettoQueue;
+    PriorityEventQueue *priorityGaspettoQueue;
     OtaHandler otaHandler = nullptr;
     ProgramDoneHandler programDoneHandler = nullptr;
     StatusProvider statusProvider = nullptr;

@@ -136,3 +136,29 @@ TEST_F(QueueClearTest, QueueClearThenNewCommandStillWorks)
 
     ASSERT_EQ(gaspettoCar.getCurrentState(), &processingState);
 }
+
+TEST_F(QueueClearTest, StopJumpsAheadOfQueuedMovement)
+{
+    ASSERT_EQ(gaspettoCar.getCurrentState(), &idleState);
+    ASSERT_EQ(gaspettoCar.postEvent(forwardEvent), 0);
+    ASSERT_EQ(gaspettoCar.postEvent(leftEvent), 0);
+    ASSERT_EQ(gaspettoCar.postEvent(stopEvent), 0);
+
+    expect_process_radio_no_event();
+    expect_update_movement();
+    expect_stop_both_motors();
+    expect_enter_low_power_mode();
+    gaspettoCar.work();
+
+    /* The stop ran first while the queued normal commands remain untouched */
+    ASSERT_EQ(gaspettoCar.getCurrentState(), &idleState);
+    EXPECT_TRUE(gaspettoCar.hasPendingEvents());
+}
+
+TEST_F(QueueClearTest, PriorityQueueHoldsThreeCommands)
+{
+    ASSERT_EQ(gaspettoCar.postEvent(stopEvent), 0);
+    ASSERT_EQ(gaspettoCar.postEvent(stopEvent), 0);
+    ASSERT_EQ(gaspettoCar.postEvent(stopEvent), 0);
+    EXPECT_EQ(gaspettoCar.postEvent(queueClearEvent), -1);
+}

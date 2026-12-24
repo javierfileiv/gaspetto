@@ -49,10 +49,9 @@ extern "C" void RTC_WKUP_IRQHandler(void)
 }
 #endif
 
-CarSleep::CarSleep(RadioController &radio, OtaReceiver &ota, EventQueue &events, GCar &car)
+CarSleep::CarSleep(RadioController &radio, OtaReceiver &ota, GCar &car)
         : radio_(radio)
         , ota_(ota)
-        , events_(events)
         , car_(car)
 {
 }
@@ -147,7 +146,7 @@ bool CarSleep::listenWindow(uint32_t windowMs, bool &heardPing)
     while (true) {
         radio_.processRadio();
         ota_.service();
-        if (!events_.IsEmpty() || ota_.isActive()) {
+        if (car_.hasPendingEvents() || ota_.isActive()) {
             return true;
         }
 
@@ -181,7 +180,7 @@ void CarSleep::service()
         missedPings_ = 0;
         return;
     }
-    if (car_.getCurrentStateId() != StateId::IDLE || !events_.IsEmpty()) {
+    if (car_.getCurrentStateId() != StateId::IDLE || car_.hasPendingEvents()) {
         gaspetto_log::setMuted(false);
         lastActivityMs_ = now;
         missedPings_ = 0;
@@ -218,7 +217,8 @@ void CarSleep::service()
         nextListenMs = kCarListenWindowMs;
     }
 
-    while (car_.getCurrentStateId() == StateId::IDLE && events_.IsEmpty() && !ota_.isActive()) {
+    while (car_.getCurrentStateId() == StateId::IDLE && !car_.hasPendingEvents() &&
+           !ota_.isActive()) {
         radio_.powerDown();
         sleepOnce(nextSleepMs);
         if (!rtcReady_) {

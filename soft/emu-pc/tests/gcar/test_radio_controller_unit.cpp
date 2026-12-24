@@ -930,6 +930,40 @@ TEST_F(RadioControllerUnitTest, ProcessRadioNamesThePeerOnLogLines)
     EXPECT_NE(out.find("car> hi"), std::string::npos);
 }
 
+TEST_F(RadioControllerUnitTest, UrgentCommandsRouteToPriorityQueue)
+{
+    PriorityEventQueue priorityQueue;
+    RadioController prioritized(rf, &appQueue, gbox_pipe_name, gcar_pipe_name, &priorityQueue);
+
+    CommandPacket packet{};
+    packet.count = 3;
+    packet.commands[0] = static_cast<uint8_t>(CommandId::MOTOR_FORWARD);
+    packet.commands[1] = static_cast<uint8_t>(CommandId::MOTOR_STOP);
+    packet.commands[2] = static_cast<uint8_t>(CommandId::QUEUE_CLEAR);
+
+    EXPECT_CALL(rf, _available(_)).WillOnce(Return(true));
+    EXPECT_CALL(rf, _read(_, sizeof(CommandPacket)))
+            .WillOnce(Invoke([&packet](void *buf, uint8_t len) {
+                ASSERT_EQ(len, sizeof(CommandPacket));
+                std::memcpy(buf, &packet, sizeof(packet));
+            }));
+
+    prioritized.processRadio();
+
+    EXPECT_EQ(appQueue.GetSize(), 1);
+    EXPECT_EQ(priorityQueue.GetSize(), 2);
+
+    Event movement{};
+    Event first{};
+    Event second{};
+    ASSERT_TRUE(appQueue.dequeue(movement));
+    ASSERT_TRUE(priorityQueue.dequeue(first));
+    ASSERT_TRUE(priorityQueue.dequeue(second));
+    EXPECT_EQ(movement.getPayload(), CommandId::MOTOR_FORWARD);
+    EXPECT_EQ(first.getPayload(), CommandId::MOTOR_STOP);
+    EXPECT_EQ(second.getPayload(), CommandId::QUEUE_CLEAR);
+}
+
 TEST_F(RadioControllerUnitTest, ClearCommandWipesTheQueueBeforeTheStop)
 {
     Event pending = makeAction(CommandId::MOTOR_FORWARD);

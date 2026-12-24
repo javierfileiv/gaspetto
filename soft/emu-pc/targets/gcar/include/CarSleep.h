@@ -22,7 +22,7 @@ class RadioController;
  * down between windows */
 class CarSleep {
 public:
-    CarSleep(RadioController &radio, OtaReceiver &ota, EventQueue &events, GCar &car);
+    CarSleep(RadioController &radio, OtaReceiver &ota, GCar &car);
 
     /* Sleep when the car is idle, or return immediately when a command, OTA
      * or program needs the main loop */
@@ -44,6 +44,5 @@ private:
 
     RadioController &radio_;
     OtaReceiver &ota_;
-    EventQueue &events_;
     GCar &car_;
 };

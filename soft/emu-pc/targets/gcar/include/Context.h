@@ -29,4 +29,5 @@ struct Context {
     IdleState *idleState;
     ProcessingState *processingState;
     uint32_t pwm_freq;
+    PriorityEventQueue *priorityEventQueue = nullptr;
 };

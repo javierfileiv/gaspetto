@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CommandId.h"
+#include "EventQueue.h"
 #include "GenericEvent.h"
 
 #ifndef ARDUINO
@@ -29,6 +30,22 @@ enum class EventId : uint8_t {
  * @brief Application-specific Event type.
  */
 using Event = GenericEvent<EventId, CommandId>;
+
+/* Urgent commands have their own short queue so a stop, a queue clear or a
+ * DFU request cannot wait behind a queued program */
+using PriorityEventQueue = GenericEventQueue<Event, PRIORITY_QUEUE_SIZE>;
+
+inline bool eventTakesPriority(const Event &evt)
+{
+    if (evt.getEventId() == EventId::DFU_REQUEST) {
+        return true;
+    }
+    if (evt.getEventId() != EventId::ACTION) {
+        return false;
+    }
+    const CommandId command = evt.getPayload();
+    return command == CommandId::MOTOR_STOP || command == CommandId::QUEUE_CLEAR;
+}
 
 /**
  * @brief Convert EventId to string for debugging.

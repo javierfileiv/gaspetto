@@ -31,8 +31,10 @@ void radio_controller_count_irq_edge()
 #endif
 
 RadioController::RadioController(RF24 &radio, EventQueue *gaspettoQueue,
-                                 const uint8_t writing_addr[5], const uint8_t reading_addr[5])
+                                 const uint8_t writing_addr[5], const uint8_t reading_addr[5],
+                                 PriorityEventQueue *priorityQueue)
         : gaspettoQueue(gaspettoQueue)
+        , priorityGaspettoQueue(priorityQueue)
         , _radio(radio)
 {
     for (int i = 0; i < 5; i++) {
@@ -160,19 +162,9 @@ void RadioController::processRadio()
                 break;
             }
 
-            if (gaspettoQueue == nullptr) {
-                LOGLN(F("Radio RX: app queue unavailable."));
-                break;
-            }
-            if (gaspettoQueue->IsFull()) {
-                LOGLN(F("Radio RX: app queue full."));
-                break;
-            }
             /* Post to active object queue. */
             Event evt = Event::fromPacket(eventPacket);
-            gaspettoQueue->enqueue(evt);
-            LOG(F("Radio RX: queued event; app queue size="));
-            LOGLN(static_cast<int>(gaspettoQueue->GetSize()));
+            enqueueApplicationEvent(evt);
             break;
         }
         case PacketTag::Telemetry: {
@@ -308,7 +300,9 @@ void RadioController::respondVersion()
     packet.build = static_cast<uint16_t>(FW_VERSION);
     /* A non-empty queue is a program the car has not finished: the box uses
      * this to keep a long yellow blink alive without guessing its duration */
-    packet.busy = (gaspettoQueue != nullptr && !gaspettoQueue->IsEmpty()) ? 1U : 0U;
+    const bool appBusy = (gaspettoQueue != nullptr && !gaspettoQueue->IsEmpty()) ||
+                         (priorityGaspettoQueue != nullptr && !priorityGaspettoQueue->IsEmpty());
+    packet.busy = appBusy ? 1U : 0U;
     /* The revision is a short hash, "-dirty" included when the tree was not
      * clean at build time. The field starts zeroed, so an over-long string is
      * truncated instead of left unterminated */
@@ -529,15 +523,6 @@ void RadioController::decodeProgram(const ProgramPacket &packet)
 
 bool RadioController::enqueueCommand(uint8_t rawCommand)
 {
-    if (gaspettoQueue == nullptr) {
-        LOGLN(F("Radio RX: app queue unavailable."));
-        return false;
-    }
-    if (gaspettoQueue->IsFull()) {
-        LOGLN(F("Radio RX: app queue full."));
-        return false;
-    }
-
     CommandId cmdId = static_cast<CommandId>(rawCommand);
     LOG(F("Radio RX: command "));
     LOG(commandIdToString(cmdId));
@@ -550,6 +535,30 @@ bool RadioController::enqueueCommand(uint8_t rawCommand)
     }
 
     Event evt(EventId::ACTION, cmdId);
+    return enqueueApplicationEvent(evt);
+}
+
+bool RadioController::enqueueApplicationEvent(Event evt)
+{
+    if (eventTakesPriority(evt) && priorityGaspettoQueue != nullptr) {
+        if (priorityGaspettoQueue->IsFull()) {
+            LOGLN(F("Radio RX: priority queue full."));
+            return false;
+        }
+        priorityGaspettoQueue->enqueue(evt);
+        LOG(F(" queued urgent; priority queue size="));
+        LOGLN(static_cast<int>(priorityGaspettoQueue->GetSize()));
+        return true;
+    }
+
+    if (gaspettoQueue == nullptr) {
+        LOGLN(F("Radio RX: app queue unavailable."));
+        return false;
+    }
+    if (gaspettoQueue->IsFull()) {
+        LOGLN(F("Radio RX: app queue full."));
+        return false;
+    }
     gaspettoQueue->enqueue(evt);
     LOG(F(" queued; app queue size="));
     LOGLN(static_cast<int>(gaspettoQueue->GetSize()));

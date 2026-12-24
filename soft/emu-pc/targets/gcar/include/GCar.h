@@ -81,9 +81,12 @@ public:
     /* stopBothMotors: stop all motor movement immediately */
     void stopBothMotors(void);
 
-    /** clearEventQueue(): Clear all pending events from the queue.
+    /** clearEventQueue(): Clear all pending events from the queues.
      */
     void clearEventQueue(void);
+
+    /** hasPendingEvents(): True when either the normal or priority queue has an event */
+    bool hasPendingEvents() const;
 
     /** postEvent(): Post an event to the event queue.
      * @evt: The event to be posted.

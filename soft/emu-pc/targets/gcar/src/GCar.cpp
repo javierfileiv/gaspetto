@@ -94,7 +94,18 @@ void GCar::clearEventQueue(void)
     if (_ctx.mainEventQueue) {
         _ctx.mainEventQueue->clear();
     }
+    if (_ctx.priorityEventQueue) {
+        _ctx.priorityEventQueue->clear();
+    }
     queueSettlePending_ = false;
+}
+
+bool GCar::hasPendingEvents() const
+{
+    if (_ctx.mainEventQueue && !_ctx.mainEventQueue->IsEmpty()) {
+        return true;
+    }
+    return _ctx.priorityEventQueue && !_ctx.priorityEventQueue->IsEmpty();
 }
 
 bool GCar::isTargetReached(void)
@@ -116,6 +127,17 @@ int GCar::postEvent(Event evt)
         LOG(commandIdToString(evt.getPayload()));
     }
 
+    if (eventTakesPriority(evt) && _ctx.priorityEventQueue) {
+        if (_ctx.priorityEventQueue->IsFull()) {
+            LOGLN(F(" dropped; priority queue full."));
+            return -1;
+        }
+        _ctx.priorityEventQueue->enqueue(evt);
+        LOG(F(" queued urgent; priority queue size="));
+        LOGLN(static_cast<int>(_ctx.priorityEventQueue->GetSize()));
+        return 0;
+    }
+
     if (_ctx.mainEventQueue->IsFull()) {
         LOGLN(F(" dropped; queue full."));
         return -1;
@@ -135,14 +157,23 @@ void GCar::work(void)
     _ctx.timeredEventQueue->process(*this);
 #endif
 
-    if (!_ctx.mainEventQueue->IsEmpty()) {
+    if (hasPendingEvents()) {
         commandsQueued_ = true;
     }
 
     /* Update movement controller (PID, telemetry) - handles its own timing. */
     _ctx.movementController->updateMovement();
 
-    if (!_ctx.mainEventQueue->IsEmpty()) {
+    Event evt;
+    bool hasEvent = false;
+
+    if (_ctx.priorityEventQueue && !_ctx.priorityEventQueue->IsEmpty()) {
+        /* Urgent commands pass the movement hold and the settle pause: a
+         * stop, a queue clear or the DFU request must not wait for the car */
+        _ctx.priorityEventQueue->dequeue(evt);
+        queueSettlePending_ = false;
+        hasEvent = true;
+    } else if (!_ctx.mainEventQueue->IsEmpty()) {
         /* A program is a list of movements, so a queued one has to wait for the
          * one running. Taking it now would hand it to the state machine, which
          * refuses it, and that is how a four-command program ran only its
@@ -165,34 +196,36 @@ void GCar::work(void)
         const bool held = nextIsMovement && (getCurrentStateId() != StateId::IDLE || settling);
 
         if (!held) {
-            Event evt;
-
-            StateType *currentState = states[static_cast<uint8_t>(currentStateIndex)];
             _ctx.mainEventQueue->dequeue(evt);
             queueSettlePending_ = false;
-            LOG(F("GCar RX: processing "));
-            LOG(eventIdToString(evt.getEventId()));
-            if (evt.getEventId() == EventId::ACTION) {
-                LOG(F(" "));
-                LOG(commandIdToString(evt.getPayload()));
-            }
-            LOGLN();
-
-            /* A DFU request is a device command, not a state behaviour: it has
-             * to work from IDLE and from PROCESSING alike, so the state machine
-             * never sees it. The motors are stopped first because the boot ROM
-             * leaves the bridge pins exactly as the application left them */
-            if (evt.getEventId() == EventId::DFU_REQUEST) {
-                LOGLN(F("GCar: DFU request, stopping the motors"));
-                stopBothMotors();
-                if (dfuCallback_ != nullptr) {
-                    dfuCallback_();
-                }
-                return;
-            }
-
-            currentState->processEvent(evt);
+            hasEvent = true;
         }
+    }
+
+    if (hasEvent) {
+        LOG(F("GCar RX: processing "));
+        LOG(eventIdToString(evt.getEventId()));
+        if (evt.getEventId() == EventId::ACTION) {
+            LOG(F(" "));
+            LOG(commandIdToString(evt.getPayload()));
+        }
+        LOGLN();
+
+        /* A DFU request is a device command, not a state behaviour: it has
+         * to work from IDLE and from PROCESSING alike, so the state machine
+         * never sees it. The motors are stopped first because the boot ROM
+         * leaves the bridge pins exactly as the application left them */
+        if (evt.getEventId() == EventId::DFU_REQUEST) {
+            LOGLN(F("GCar: DFU request, stopping the motors"));
+            stopBothMotors();
+            if (dfuCallback_ != nullptr) {
+                dfuCallback_();
+            }
+            return;
+        }
+
+        StateType *currentState = states[static_cast<uint8_t>(currentStateIndex)];
+        currentState->processEvent(evt);
     }
 
     if (getCurrentStateId() != StateId::IDLE && isTargetReached()) {
@@ -204,9 +237,9 @@ void GCar::work(void)
         }
     }
 
-    /* A batch is over when the queue has drained and the car is back in IDLE.
+    /* A batch is over when the queues have drained and the car is back in IDLE.
      * Report it once: the box can animate the real end, not the transmission */
-    if (commandsQueued_ && _ctx.mainEventQueue->IsEmpty() && getCurrentStateId() == StateId::IDLE) {
+    if (commandsQueued_ && !hasPendingEvents() && getCurrentStateId() == StateId::IDLE) {
         commandsQueued_ = false;
         if (programDoneCallback_ != nullptr) {
             LOGLN(F("GCar: batch finished, reporting it"));

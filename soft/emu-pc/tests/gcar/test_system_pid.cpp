@@ -70,12 +70,14 @@ protected:
     /* Real objects. */
     MovementController movementController{ mockMotorControl, mockIMU };
     EventQueue eventQueue;
-    RadioController radioController{ mockRF24, &eventQueue, sys_writing_addr, sys_reading_addr };
+    PriorityEventQueue priorityEventQueue;
+    RadioController radioController{ mockRF24, &eventQueue, sys_writing_addr, sys_reading_addr,
+                                     &priorityEventQueue };
 
     IdleState idleState;
     ProcessingState processingState;
     Context ctx{ &eventQueue, &movementController, &radioController, nullptr,
-                 &idleState,  &processingState,    MOTOR_FREQ };
+                 &idleState,  &processingState,    MOTOR_FREQ,       &priorityEventQueue };
     GCar gaspettoCar{ ctx };
 
     /* Simulated time and IMU state. */
