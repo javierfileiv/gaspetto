@@ -32,7 +32,7 @@ const float INITIAL_MOTOR_SPEED = 37;
  * which that curve puts near 30 deg/s, so a quarter turn takes about three
  * seconds instead of a burst followed by a crawl */
 const uint32_t TURN_MOTOR_SPEED = 34;
-const uint32_t MOTOR_TIMEOUT_MS = 2500; /* Default timeout for motor commands. */
+const uint32_t MOTOR_TIMEOUT_MS = 1500; /* Default timeout for motor commands. */
 /* A quarter turn takes longer than a forward burst, and this timeout is only
  * the safety net: the turn ends on its angle, well before it */
 const uint32_t TURN_MOTOR_TIMEOUT_MS = 4000;
