@@ -12,12 +12,12 @@ Log imuLog;
 /* Offsets measured once on the reference GCar, in sensor units: acceleration
  * in m/s^2 and gyro in rad/s. Define IMU_AUTO_CALIBRATE to measure new ones
  * at every boot instead */
-constexpr float kAccOffsetX = -0.1698f;
-constexpr float kAccOffsetY = -0.0814f;
-constexpr float kAccOffsetZ = 1.9208f;
-constexpr float kGyroOffsetX = -0.0288f;
-constexpr float kGyroOffsetY = 0.0170f;
-constexpr float kGyroOffsetZ = 0.0084f;
+constexpr float kAccOffsetX = -0.7929f;
+constexpr float kAccOffsetY = 0.1599f;
+constexpr float kAccOffsetZ = 1.9212f;
+constexpr float kGyroOffsetX = -0.0346f;
+constexpr float kGyroOffsetY = 0.0158f;
+constexpr float kGyroOffsetZ = 0.0100f;
 #endif
 }
 
