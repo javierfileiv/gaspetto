@@ -1575,6 +1575,11 @@ def _main(argv):
         return 1
 
     try:
+        # Leave GBox keyboard mode if it is active: 'q' is the exit key there
+        # and is ignored by the other relay firmwares. Without this, the '?'
+        # probe and the 0x01 OTA start are swallowed as keyboard presses.
+        _write_all(fd, b"q\n")
+        time.sleep(0.05)
         welcome = _identify_relay(fd)
     except OSError as error:
         os.close(fd)

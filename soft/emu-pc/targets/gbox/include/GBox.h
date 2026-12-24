@@ -107,6 +107,9 @@ public:
 
     /* Ask the car for a Status packet and print it; false on timeout */
     bool printCarState();
+
+    /* Send VersionRequest pings until the car answers; false on timeout */
+    bool waitCarAwake();
     bool sendClearQueueCommand();
     /* Black out the strip and release both rails before jumping to the ROM
      * bootloader, whose hand-over does not reset the GPIO configuration */
@@ -134,7 +137,6 @@ protected:
 private:
     void prepareForStop();
     void SystemClock_Config();
-    bool waitCarAwake();
     void configurePins();
     void setLedRailEnabled(bool enabled);
     void setSensorRail(bool enabled);
