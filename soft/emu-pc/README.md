@@ -88,15 +88,16 @@ CMake and PlatformIO do not enable the same defines today. This matters when beh
 
 | Definition | emu-pc (CMake) | Car PIO | Box PIO |
 |------------|----------------|---------|---------|
-| `USE_RADIO_CONTROLLER` | **on** | off (commented) | on (via radio lib) |
-| `LOW_POWER_MODE` | **on** | off | off |
+| `USE_RADIO_CONTROLLER` | **on** | **on** | not used (Box drives `RadioController` directly) |
+| `LOW_POWER_MODE` | **on** | off (sleep handled by `CarSleep`) | **on** |
 | `GASPETTO_LOG` | **on** | on | on |
-| `GASPETTO_LOG_OVER_NRF24` | off | off (optional) | off (optional) |
-| USB CDC + `dfu_upload.py` | n/a | partial | **on** |
+| `GASPETTO_LOG_OVER_NRF24` | off | **on** | off |
+| `PC_KEYBOARD_RADIO_SIM` | **on** | n/a | n/a |
+| USB CDC / upload script | n/a | no CDC; `gcar_dfu_upload.py` over radio-requested DFU | **on** / `dfu_upload.py` |
 
-**Implication:** the PC car emulator always listens on NRF24. The car PIO build currently schedules a timer-based motor demo unless you uncomment `-DUSE_RADIO_CONTROLLER` in `GCar_pio/platformio.ini`.
+**Implication:** the PC car emulator and the car PIO build both use the radio controller; the timer-based demo path is no longer selected in `GCar_pio`.
 
-Low-power STOP mode is emulated on PC (`SwitchToLowPowerMode`). On STM32 PIO builds, `enterLowPowerMode()` is still a stub (`delay(100)`).
+Low-power STOP mode is emulated on PC (`SwitchToLowPowerMode`). On STM32 PIO builds, the GBox runs a real STOP in `GBox::enterLowPowerMode()`, and the GCar runs its periodic STOP with RTC wake in `CarSleep`; the `GCar::enterLowPowerMode()` callback itself remains only the generic hook.
 
 ## Compile definitions (emu-pc defaults)
 
@@ -106,8 +107,9 @@ Low-power STOP mode is emulated on PC (`SwitchToLowPowerMode`). On STM32 PIO bui
 | `LOW_POWER_MODE` | Low-power mode callbacks |
 | `GASPETTO_LOG` | Debug logging to Serial |
 | `NRF_LOG` | NRF24 debug logging |
+| `PC_KEYBOARD_RADIO_SIM` | Keyboard input injects radio packets |
 
-Box-only tuning defines (`GASPETTO_ADC_THRESHOLD_*`, `GASPETTO_I2C_CLOCK_HZ`, etc.) are documented as comments in `soft/pio/GBox_pio/platformio.ini`.
+Box ADC knobs (`GASPETTO_I2C_CLOCK_HZ`, `GASPETTO_ADC_SAMPLES_PER_CHANNEL`, `GASPETTO_ADC_MIN_VALID_SAMPLES`, `GASPETTO_ADC_READ_RECOVERY_RETRIES`, `GASPETTO_ADC_CONVERSION_TIMEOUT_MS`) default in `GBox.cpp` and can be overridden with build flags; the per-slot decode table is in `targets/gbox/include/piece_thresholds.h` and `piece_decode.h`.
 
 ## Running tests
 
@@ -145,20 +147,26 @@ Coverage output: `build-tests-coverage/coverage/coverage.txt` and `coverage.html
 
 ## Radio protocol
 
-Two payload shapes share the same NRF24 pipe (32-byte max):
+Every radio payload is 32 bytes except the 3-byte event packet. The first byte selects the packet kind through `PacketTag`, while a command packet keeps its command count there (`<= 31`):
 
 | Packet | Size | Used by |
 |--------|------|---------|
-| `EventPacket` | 2 bytes | Single command (`eventId` + `CommandId`) |
-| `CommandPacket` | 32 bytes | Full program from box (`count` + up to 31 commands) |
+| `EventPacket` | 3 bytes (`tag`, `eventId`, `payload`) | tagged `Event` |
+| `CommandPacket` | 32 bytes | short command list (`count` + up to 31 commands) |
+| `ProgramPacket` | 32 bytes | full program: main markers + loop zone |
+| `TelemetryPacket` | 32 bytes | periodic car telemetry |
+| `VersionPacket` | 32 bytes | `VersionRequest` / `Version` identity and busy flag |
+| `OtaPacket` | 32 bytes | radio firmware transfer |
+| `CarStatusPacket` | 32 bytes | `StatusRequest` / `Status` for the box `state` command |
+| Log fragments / `ProgramDone` | 32 bytes | logging and end-of-program notice |
 
-The car's `RadioController` distinguishes them heuristically from buffer content. A dedicated packet-type byte would be more robust — treat mis-decoding as a known limitation.
+`PacketTag` values are `Event`, `Telemetry`, `Log`, `Ota`, `VersionRequest`, `Version`, `ProgramDone`, `Program`, `StatusRequest` and `Status`. The old heuristic decoding was removed: byte 0 now tells the receiver the packet type.
 
 ## Gaspetto Car PC emulator
 
 ```bash
-cmake --preset car-release && cmake --build build-car --target gaspetto_car
-./build-car/targets/gaspetto_car/gaspetto_car
+cmake --preset car-release && cmake --build build-car --target gcar
+./build-car/targets/gcar/gcar
 ```
 
 With `USE_RADIO_CONTROLLER` (default on PC), keyboard commands simulate radio input:
@@ -170,84 +178,6 @@ With `USE_RADIO_CONTROLLER` (default on PC), keyboard commands simulate radio in
 | `A` | Turn left |
 | `D` | Turn right |
 | `X` | Stop |
-
-### IMU CSV playback
-
-The box has **20 physical slots** distributed across two areas:
-
-```
-Slots  0–13  →  Main program area  (14 slots)
-Slots 14–19  →  Loop sub-program   ( 6 slots)
-```
-
-Each slot holds an ADC-decoded command piece (`BoxPieceId`):
-
-| Piece | Decoded command |
-|-------|-----------------|
-| `EMPTY` | (skip) |
-| `FORWARD` | `MOTOR_FORWARD` |
-| `BACKWARD` | `MOTOR_BACKWARD` |
-| `TURN_RIGHT` | `MOTOR_TURN_RIGHT` |
-| `TURN_LEFT` | `MOTOR_TURN_LEFT` |
-| `STOP` | `MOTOR_STOP` |
-| `LOOP_CALL` | inline-expand the loop area at this position |
-
-### LED Signaling Guide
-
-The Gaspetto Box uses a 3-LED APA106 chain (data on PB8) to provide visual feedback during operation. Each LED is assigned a specific role:
-
-| LED | Position | Role | States |
-|-----|----------|------|--------|
-| LED 0 | Left | **System State** | Off (idle), Cyan (scanning), Green (success) |
-| LED 1 | Center | **RF Radio Status** | Off (idle), White (transmitting), Red (RF error) |
-| LED 2 | Right | **Build/Program Errors** | Off (idle), Amber (empty board), Red (overflow/compile error) |
-
-#### Animation Sequences
-
-**Success Cycle** (Program scanned & sent successfully):
-1. LED 0 → Cyan bouncing pattern (left ↔ right) for 4 seconds
-2. LED 0 → Green cascade (LED0 → LED1 → LED2) lights in sequence
-3. All LEDs hold final state (green) for **60 seconds**
-4. Transition to IDLE (all LEDs off)
-
-**Build Error** (Overflow or compile failure detected):
-1. LED 2 → Red blinks 3 times (500ms on/off)
-2. LED 2 holds red for **60 seconds**
-3. Transition to IDLE (LED 2 off)
-
-**Empty Board Error** (No valid commands found):
-1. LED 2 → Amber blinks 2 times (500ms on/off)
-2. LED 2 holds amber for **60 seconds**
-3. Transition to IDLE (LED 2 off)
-
-**RF Transmission Error** (nRF24 send failed):
-1. LED 1 → Red blinks 3 times (500ms on/off)
-2. LED 0 → Green (confirms board scanned OK)
-3. LED 1 holds red + LED 0 remains green for **60 seconds**
-4. Transition to IDLE (all LEDs off)
-
-**Idle Mode**:
-- All LEDs off
-- Box in low-power STOP mode (awakened by PB12 button)
-
-### Program Build Algorithm
-
-`GBox::buildProgramFromPieces()` (pure static, also tested in `utest_box`):
-
-1. Iterate main slots 0–13, appending each non-EMPTY piece as a command.
-2. On `LOOP_CALL`: inline all non-EMPTY loop slots 14–19 at that position.
-3. `LOOP_CALL` inside the loop area → **error**.
-4. If the output exceeds `BOX_MAX_PROGRAM_COMMANDS` (31) → **error** (overflow).
-5. If all slots are EMPTY → **empty board** (not sent).
-
-The resulting `CommandPacket` (32 bytes, packed) is sent via RF24 to the car.
-
-### Running the Box Emulator
-
-```bash
-cmake --preset box-release && cmake --build build-box --target gbox
-./build-box/targets/gbox/gbox
-```
 
 ## IMU CSV Playback In PC Emulation
 
@@ -293,29 +223,27 @@ cmake --preset box-release && cmake --build build-box --target gbox
   └───────────────────────────┘◄──────└────────────────────────────┘
 ```
 
-**ProcessingState** runs `executeProgrammingCycle()` synchronously:
+**ProcessingState** runs synchronously inside `ProcessingState::enter()`:
 
-1. Power sensor rail → scan 20 ADC slots (5× ADS1115)
-2. Build `CommandPacket` via `buildProgramFromPieces()`
-3. Send over RF24
-4. LED feedback animation
-5. Power off sensor rail → return to IDLE / STOP
+1. Power the sensor rail on
+2. Scan 20 ADC slots (5× ADS1115), keeping the running yellow blink if a program is already running
+3. Build the `ProgramPacket` via `buildProgramFromPieces()`
+4. Power the sensor rail off
+5. Show the empty/build error animation, or send the program and show success/RF-error feedback
+6. Return to IDLE; `serviceSleep()` enters STOP after the inactivity timeout
 
 ### Keyboard commands
 
 | Key | Action |
 |-----|--------|
-| `P` | Wake from STOP (simulates PB12) |
-| `D` | Load **demo** board |
-| `E` | Load **empty** board |
-| `O` | Load **overflow** board (14× `LOOP_CALL`) |
-| `F` | Simulate failed RF24 transmission |
+| `P` | Simulate the wake button press (PB9) |
+| `F` | Simulate a failed RF24 transmission |
 
 ### Board layout
 
 ```
-Slots  0–13  →  Main program area  (14 slots)
-Slots 14–19  →  Loop sub-program   ( 6 slots)
+Slots  0–11  →  Main program area  (12 slots)
+Slots 12–19  →  Loop sub-program   ( 8 slots)
 ```
 
 | Piece (`BoxPieceId`) | Motor command |
@@ -325,48 +253,68 @@ Slots 14–19  →  Loop sub-program   ( 6 slots)
 | `BACKWARD` | `MOTOR_BACKWARD` |
 | `TURN_RIGHT` | `MOTOR_TURN_RIGHT` |
 | `TURN_LEFT` | `MOTOR_TURN_LEFT` |
-| `STOP` | `MOTOR_STOP` |
-| `LOOP_CALL` | Inline-expand loop slots 14–19 |
+| `LOOP_CALL` | Marker replayed using the loop zone (slots 12–19) |
+| `INVALID` | Decode failure |
 
 ### LED signaling
 
-3-LED APA106 chain (data on `PB8`):
+The Gaspetto Box uses a vertical 3-pixel APA106 strip (data on PB8). The pixel order is top to bottom:
 
-| LED | Role | Idle | Active states |
-|-----|------|------|---------------|
-| 0 | System | Off | Cyan (scanning), Green (success) |
-| 1 | RF | Off | White (TX), Red (RF error) |
-| 2 | Build errors | Off | Amber (empty), Red (overflow) |
+| Pixel | Position | Role |
+|-------|----------|------|
+| 0 (`kLedLink`) | Top | Radio link |
+| 1 (`kLedCar`) | Middle | Car and program run |
+| 2 (`kLedBuild`) | Bottom | Board health and build status |
 
-After success or error animations, the active LED holds for **60 seconds** before returning to idle.
+The main feedback patterns are:
+
+- boot health check: bottom pixel green (`OK`) or red (`FAIL`) for ~1.5 s
+- scan: cyan dot bounces across the three pixels, then blackout
+- program accepted: green flash on the top pixel for 150 ms
+- program running: middle pixel blinks yellow every 500 ms
+- program done: two green pulses on all three, then all three hold green for 1.5 s; the middle pixel stays green in idle until the next scan or program
+- build error: bottom pixel blinks red three times, then holds red for 3 s
+- empty board: bottom pixel blinks amber twice, then holds amber for 3 s
+- RF send error: top pixel blinks red three times, then holds red with the bottom pixel green for 3 s
+- link: top pixel blinks green while alive, steady amber while unknown and steady red while lost; while a program runs it is steady green when alive, red otherwise
+- sleep: all three pixels blink blue twice before STOP and once on wake
+
+The box enters STOP after 10 minutes without activity (`GBOX_SLEEP_AFTER_MS`) while USB is not connected, and the wake button is PB9.
 
 ### Program build algorithm
 
-`GBox::buildProgramFromPieces()` (tested in `utest_box`):
+`buildProgramFromPieces()` (free function in `shared_types/src/PieceProgram.cpp`):
 
-1. Iterate main slots 0–13; append non-`EMPTY` pieces.
-2. On `LOOP_CALL`, inline non-`EMPTY` loop slots 14–19.
-3. `LOOP_CALL` inside the loop area → error.
-4. More than 31 output commands → overflow error.
-5. All slots empty → empty board (not transmitted).
+1. Validate the loop zone (slots 12–19); `LOOP_CALL` inside it is ignored.
+2. Iterate main slots 0–11, stopping at the first `EMPTY`; keep `LOOP_CALL` markers.
+3. Copy non-empty loop slots into `ProgramPacket.loop` when a main marker needs them.
+4. Unknown/invalid piece → error; all main slots empty → empty board (not transmitted).
+
+`BOX_MAX_PAYLOAD_COMMANDS` is 31 for a single `CommandPacket`; a `ProgramPacket` carries the two zones and the car can execute up to `BOX_MAX_EXECUTED_COMMANDS = 96` commands.
 
 ## Event system
 
 | `EventId` | Description |
 |-----------|-------------|
+| `NONE` | No event |
 | `ACTION` | Motor command |
 | `TIMER_ELAPSED` | Timer expiration |
 | `BUTTON_PRESSED` | Physical button |
 | `RADIO_TX` | Radio transmission |
+| `DFU_REQUEST` | Enter the STM32 DFU bootloader |
+| `IRQ_TEST` | Report what the radio IRQ pin saw |
 
 | `CommandId` | Description |
 |-------------|-------------|
+| `NONE` | No command |
 | `MOTOR_FORWARD` | Drive forward |
 | `MOTOR_BACKWARD` | Drive backward |
 | `MOTOR_TURN_RIGHT` | Turn right |
 | `MOTOR_TURN_LEFT` | Turn left |
 | `MOTOR_STOP` | Stop motors |
 | `QUEUE_CLEAR` | Clear queued commands and stop |
+| `LOOP_CALL` | Replay the loop zone marker |
+| `MAX_COMMAND_ID` | Sentinel |
 
 ## I2C3 Bit-Bang Implementation
 

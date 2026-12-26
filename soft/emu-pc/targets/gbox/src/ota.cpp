@@ -5,6 +5,7 @@
 #include "OtaProtocol.h"
 #include "PacketTag.h"
 #include "RF24.h"
+#include "RadioProtocol.h"
 #include "WireVersion.h"
 #include "radio_send.h"
 #include "radio_timing.h"
@@ -48,11 +49,15 @@ constexpr uint16_t kOtaTimeoutMs = 5000;
  * record through another erase when the image is complete */
 constexpr uint16_t kOtaBeginAckMs = 6000;
 constexpr uint16_t kOtaEndAckMs = 10000;
+/* The car may be sleeping between pings: repeat a harmless VersionRequest
+ * until the application answers, then start the Begin while it stays awake */
+constexpr uint32_t kOtaWakeTimeoutMs = 5000;
+constexpr uint32_t kOtaWakePingPeriodMs = 200;
 /* A failed write already means the car's FIFO was full and cost two
- * milliseconds of hardware retransmissions. Three tries cover a short backlog
- * and still keep the whole stall under ten milliseconds, which is what the
- * serial buffer can absorb while the PC keeps sending */
-constexpr uint8_t kOtaWriteAttempts = 3;
+ * milliseconds of hardware retransmissions. Several tries give the car time
+ * to drain the FIFO and write its flash word batch. Each failed attempt costs
+ * only a short bounded wait, inside the PC's credit window */
+constexpr uint8_t kOtaWriteAttempts = 8;
 
 bool readExact(uint8_t *buffer, uint8_t count, uint16_t timeoutMs)
 {
@@ -117,6 +122,48 @@ bool sendOtaBegin(uint32_t length, uint32_t crc)
     writeLe32(&header[2], length);
     writeLe32(&header[6], crc);
     return sendOtaPacket(OtaKind::Begin, 0, header, sizeof(header));
+}
+
+/* Wake the car before an OTA or self-test: a sleeping car only listens in
+ * periodic RTC windows and powers its radio down between them. VersionRequest
+ * is safe to repeat, unlike Begin whose handling erases the staging sector */
+bool waitForCarAwake()
+{
+    const uint32_t started = millis();
+    uint32_t lastPing = started - kOtaWakePingPeriodMs;
+
+    while ((millis() - started) < kOtaWakeTimeoutMs) {
+        const uint32_t now = millis();
+        if ((now - lastPing) >= kOtaWakePingPeriodMs) {
+            VersionPacket request = {};
+
+            lastPing = now;
+            request.tag = static_cast<uint8_t>(PacketTag::VersionRequest);
+            radio_send(*otaRadio, &request, sizeof(request), kTxTimeoutMs);
+        }
+
+        uint8_t pipe;
+        while (otaRadio->available(&pipe)) {
+            uint8_t buffer[sizeof(OtaPacket)] = {};
+
+            otaRadio->read(buffer, sizeof(buffer));
+            if (buffer[0] == static_cast<uint8_t>(PacketTag::Log)) {
+                if (otaSink != nullptr) {
+                    otaSink(pipe, buffer);
+                }
+            } else if (buffer[0] == static_cast<uint8_t>(PacketTag::Version)) {
+                VersionPacket answer;
+
+                memcpy(&answer, buffer, sizeof(answer));
+                if (answer.wire == kWireProtocolVersion) {
+                    return true;
+                }
+            }
+        }
+        ota_tick_progress();
+    }
+
+    return false;
 }
 
 enum class OtaWait : uint8_t { Ok, Error, Timeout };
@@ -231,6 +278,14 @@ bool ota_run_stream(RF24 &radio, OtaLogSink sink, OtaTick tick)
     Serial.print(length);
     Serial.print(F(" bytes, crc 0x"));
     Serial.println(crc, HEX);
+
+    if (!waitForCarAwake()) {
+        Serial.println(F("[ota] car did not answer the wake ping"));
+        Serial.write(kOtaNak);
+        drainSerial(300);
+        return false;
+    }
+    Serial.println(F("[ota] car awake"));
 
     /* The radio acknowledgement is not the signal that matters here: the car
      * erases the staging sector for two seconds and its FIFO refuses packets
@@ -393,6 +448,10 @@ void ota_run_self_test(RF24 &radio, OtaTick tick)
     }
 
     Serial.println(F("[ota] test image: Begin, two Data, End"));
+    if (!waitForCarAwake()) {
+        Serial.println(F("[ota] car did not answer the wake ping"));
+        return;
+    }
     Serial.print(F("[ota] begin "));
     const bool beginSent = sendOtaBegin(2 * sizeof(chunk), 0x12345678UL);
     Serial.println(beginSent ? F("ACK") : F("no ACK"));

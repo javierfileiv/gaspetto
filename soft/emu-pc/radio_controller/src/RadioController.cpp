@@ -31,8 +31,10 @@ void radio_controller_count_irq_edge()
 #endif
 
 RadioController::RadioController(RF24 &radio, EventQueue *gaspettoQueue,
-                                 const uint8_t writing_addr[5], const uint8_t reading_addr[5])
+                                 const uint8_t writing_addr[5], const uint8_t reading_addr[5],
+                                 PriorityEventQueue *priorityQueue)
         : gaspettoQueue(gaspettoQueue)
+        , priorityGaspettoQueue(priorityQueue)
         , _radio(radio)
 {
     for (int i = 0; i < 5; i++) {
@@ -58,9 +60,11 @@ void RadioController::init()
     }
     LOGLN();
     if (!_radio.begin()) {
+        radioUnavailable = true;
         LOGLN(F("radio hardware is not responding!!"));
         return;
     }
+    radioUnavailable = false;
 #ifdef ARDUINO
     /* A module can come back from a test with the continuous-carrier bits set,
      * and it keeps RF_SETUP across MCU resets because its supply never drops.
@@ -110,8 +114,10 @@ void RadioController::processRadio()
     uint8_t buffer[sizeof(CommandPacket)];
     uint8_t pipe;
 
-    /* Quiet: the chip is out of RX mode and nothing must be read from it */
-    if (radioQuiet) {
+    /* Quiet: the chip is out of RX mode and nothing must be read from it. A
+     * radio that failed begin() must not be polled either: a dead SPI bus
+     * reads FIFO_STATUS as zero and would look like an endless packet stream */
+    if (radioQuiet || radioUnavailable) {
         return;
     }
 
@@ -156,19 +162,9 @@ void RadioController::processRadio()
                 break;
             }
 
-            if (gaspettoQueue == nullptr) {
-                LOGLN(F("Radio RX: app queue unavailable."));
-                break;
-            }
-            if (gaspettoQueue->IsFull()) {
-                LOGLN(F("Radio RX: app queue full."));
-                break;
-            }
             /* Post to active object queue. */
             Event evt = Event::fromPacket(eventPacket);
-            gaspettoQueue->enqueue(evt);
-            LOG(F("Radio RX: queued event; app queue size="));
-            LOGLN(static_cast<int>(gaspettoQueue->GetSize()));
+            enqueueApplicationEvent(evt);
             break;
         }
         case PacketTag::Telemetry: {
@@ -188,6 +184,7 @@ void RadioController::processRadio()
             handleLogFragment(buffer);
             break;
         case PacketTag::VersionRequest:
+            versionRequestLastMs = millis();
             respondVersion();
             break;
         case PacketTag::Version: {
@@ -217,6 +214,14 @@ void RadioController::processRadio()
                 LOG(F("), wire protocol v"));
                 LOGLN(static_cast<int>(version.wire));
             }
+            break;
+        }
+        case PacketTag::StatusRequest:
+            respondStatus();
+            break;
+        case PacketTag::Status: {
+            std::memcpy(&peerStatus, buffer, sizeof(peerStatus));
+            ++carStatusSeq;
             break;
         }
         case PacketTag::Program: {
@@ -295,12 +300,25 @@ void RadioController::respondVersion()
     packet.build = static_cast<uint16_t>(FW_VERSION);
     /* A non-empty queue is a program the car has not finished: the box uses
      * this to keep a long yellow blink alive without guessing its duration */
-    packet.busy = (gaspettoQueue != nullptr && !gaspettoQueue->IsEmpty()) ? 1U : 0U;
+    const bool appBusy = (gaspettoQueue != nullptr && !gaspettoQueue->IsEmpty()) ||
+                         (priorityGaspettoQueue != nullptr && !priorityGaspettoQueue->IsEmpty());
+    packet.busy = appBusy ? 1U : 0U;
     /* The revision is a short hash, "-dirty" included when the tree was not
      * clean at build time. The field starts zeroed, so an over-long string is
      * truncated instead of left unterminated */
     std::strncpy(packet.version, FW_BUILD, sizeof(packet.version) - 1);
 
+    sendBuffer(&packet, sizeof(packet));
+}
+
+void RadioController::respondStatus()
+{
+    if (statusProvider == nullptr) {
+        return;
+    }
+    CarStatusPacket packet = {};
+    statusProvider(packet);
+    packet.tag = static_cast<uint8_t>(PacketTag::Status);
     sendBuffer(&packet, sizeof(packet));
 }
 
@@ -333,34 +351,45 @@ bool RadioController::sendBuffer(const void *data, uint8_t len)
 
     /* Quiet: a program or a log must not go out while the radio is handed to
      * another link. Refusing here also keeps the chip from loading a payload
-     * it cannot transmit */
+     * it cannot transmit. An unavailable radio cannot take a payload at all */
+    if (radioUnavailable) {
+        return false;
+    }
     if (radioQuiet) {
         LOGLN(F("RadioController: radio is idle, send refused"));
         return false;
     }
 
-    const bool result = radio_send(_radio, data, len, TX_TIMEOUT_MS);
-
-    if (!result) {
-        /* An image transfer fails and retries by design, and a log line would
-         * take two more packets on the channel that is already the bottleneck,
-         * which is what turned one lost answer into a storm of losses */
-        /* Telemetry is periodic best effort, and a log line per lost sample
-         * would add traffic to the channel that just lost one */
-        const uint8_t tag = static_cast<const uint8_t *>(data)[0];
-        if (tag != static_cast<uint8_t>(PacketTag::Ota) &&
-            tag != static_cast<uint8_t>(PacketTag::Telemetry) &&
-            tag != static_cast<uint8_t>(PacketTag::VersionRequest)) {
-            LOGLN(F("RadioController::sendBuffer failed"));
-        }
-    }
-
-    return result;
+    return radio_send(_radio, data, len, TX_TIMEOUT_MS);
 }
 
 bool RadioController::isChipConnected()
 {
+    if (radioUnavailable) {
+        return false;
+    }
     return _radio.isChipConnected();
+}
+
+void RadioController::powerDown()
+{
+#ifdef ARDUINO
+    if (!radioUnavailable) {
+        _radio.powerDown();
+    }
+#endif
+}
+
+void RadioController::powerUp()
+{
+#ifdef ARDUINO
+    if (radioUnavailable) {
+        return;
+    }
+    _radio.powerUp();
+    delay(5);
+    _radio.startListening();
+#endif
 }
 
 void RadioController::setOtaHandler(OtaHandler handler)
@@ -372,6 +401,11 @@ void RadioController::setOtaHandler(OtaHandler handler)
 void RadioController::setProgramDoneHandler(ProgramDoneHandler handler)
 {
     programDoneHandler = handler;
+}
+
+void RadioController::setStatusProvider(StatusProvider provider)
+{
+    statusProvider = provider;
 }
 
 void RadioController::setLogPeerPrefix(const char *prefix)
@@ -403,6 +437,10 @@ void RadioController::setQuiet(bool quiet)
         return;
     }
     radioQuiet = quiet;
+
+    if (radioUnavailable) {
+        return;
+    }
 
     /* RX is where the chip answers a packet with its acknowledge: leaving that
      * mode is what makes it silent, and sendBuffer() refuses the other
@@ -485,15 +523,6 @@ void RadioController::decodeProgram(const ProgramPacket &packet)
 
 bool RadioController::enqueueCommand(uint8_t rawCommand)
 {
-    if (gaspettoQueue == nullptr) {
-        LOGLN(F("Radio RX: app queue unavailable."));
-        return false;
-    }
-    if (gaspettoQueue->IsFull()) {
-        LOGLN(F("Radio RX: app queue full."));
-        return false;
-    }
-
     CommandId cmdId = static_cast<CommandId>(rawCommand);
     LOG(F("Radio RX: command "));
     LOG(commandIdToString(cmdId));
@@ -506,6 +535,30 @@ bool RadioController::enqueueCommand(uint8_t rawCommand)
     }
 
     Event evt(EventId::ACTION, cmdId);
+    return enqueueApplicationEvent(evt);
+}
+
+bool RadioController::enqueueApplicationEvent(Event evt)
+{
+    if (eventTakesPriority(evt) && priorityGaspettoQueue != nullptr) {
+        if (priorityGaspettoQueue->IsFull()) {
+            LOGLN(F("Radio RX: priority queue full."));
+            return false;
+        }
+        priorityGaspettoQueue->enqueue(evt);
+        LOG(F(" queued urgent; priority queue size="));
+        LOGLN(static_cast<int>(priorityGaspettoQueue->GetSize()));
+        return true;
+    }
+
+    if (gaspettoQueue == nullptr) {
+        LOGLN(F("Radio RX: app queue unavailable."));
+        return false;
+    }
+    if (gaspettoQueue->IsFull()) {
+        LOGLN(F("Radio RX: app queue full."));
+        return false;
+    }
     gaspettoQueue->enqueue(evt);
     LOG(F(" queued; app queue size="));
     LOGLN(static_cast<int>(gaspettoQueue->GetSize()));

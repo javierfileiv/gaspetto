@@ -32,10 +32,14 @@ const float INITIAL_MOTOR_SPEED = 37;
  * which that curve puts near 30 deg/s, so a quarter turn takes about three
  * seconds instead of a burst followed by a crawl */
 const uint32_t TURN_MOTOR_SPEED = 34;
-const uint32_t MOTOR_TIMEOUT_MS = 2500; /* Default timeout for motor commands. */
+const uint32_t MOTOR_TIMEOUT_MS = 1500; /* Default timeout for motor commands. */
 /* A quarter turn takes longer than a forward burst, and this timeout is only
  * the safety net: the turn ends on its angle, well before it */
 const uint32_t TURN_MOTOR_TIMEOUT_MS = 4000;
+/* A queued movement waits for the chassis to settle after the previous one:
+ * without this pause a turn fed just after a forward starts while the car is
+ * still sliding, so the arc depends on how the box queued the commands */
+const uint32_t QUEUE_SETTLE_MS = 400;
 
 /**
  * @brief Active object base type for GCar.
@@ -77,9 +81,12 @@ public:
     /* stopBothMotors: stop all motor movement immediately */
     void stopBothMotors(void);
 
-    /** clearEventQueue(): Clear all pending events from the queue.
+    /** clearEventQueue(): Clear all pending events from the queues.
      */
     void clearEventQueue(void);
+
+    /** hasPendingEvents(): True when either the normal or priority queue has an event */
+    bool hasPendingEvents() const;
 
     /** postEvent(): Post an event to the event queue.
      * @evt: The event to be posted.
@@ -130,4 +137,6 @@ private:
     /* A batch is in flight once the queue held at least one command; the end
      * is the queue draining with the car back in IDLE */
     bool commandsQueued_ = false;
+    bool queueSettlePending_ = false;
+    unsigned long queueSettleStartMs_ = 0;
 };

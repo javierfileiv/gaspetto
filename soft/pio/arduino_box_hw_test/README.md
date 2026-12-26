@@ -4,39 +4,42 @@ Hardware validation and piece calibration firmware for the Gaspetto GBox program
 
 ## Purpose
 
-The GBox programming board reads 20 piece slots through five ADS1115 ADCs and drives three APA106 status LEDs (dedicated FastLED APA106 controller on PB8). This firmware runs two runtime test modes over the same build:
+The GBox programming board reads 20 piece slots through five ADS1115 ADCs and drives three APA106 status LEDs (dedicated FastLED APA106 controller on PB8). This firmware runs a single shell over the same build, and each application is launched directly by its key:
 
-1. **Health mode** — power rails, five ADS1115 probes and the NRF24 radio are exercised on demand (`s`), then each probe change is reported as it happens; the APA106 animations run from the LED menu instead
-2. **Calibration mode** — a capture of how the positive hall sensor reads each actual piece, used to derive the per-slot threshold table
+- **Health cycle** (`h`) — power rails, five ADS1115 probes and the NRF24 radio are exercised; each probe change is reported as it happens, and the APA106 animations run from the LED menu instead
+- **Calibration** (`s`, `m`, `f`, `T`, `V`) — captures how the positive hall sensor reads each actual piece, used to derive and validate the per-slot threshold table
 
-The production and test firmware must agree on thresholds, so both read the same header `soft/emu-pc/targets/gbox/include/piece_thresholds.h` (symlinked into this project's `include/`). Both tables live in that header: production `GBox.cpp` still decodes with the legacy global defines, while this firmware decodes with the per-slot rows. Porting production to the per-slot scan and dropping the legacy defines is a planned separate step.
+The production and test firmware must agree on thresholds, so both read the same header `soft/emu-pc/targets/gbox/include/piece_thresholds.h` (symlinked into this project's `include/`). Both decode through the per-slot rows via `piece_decode()` from `piece_decode.h`: production `GBox.cpp` uses the same table as this firmware.
 
-## Runtime Modes
+## Runtime Applications
 
-- **Health** (default at boot) — idles until a key asks for a test (`s` runs the cycle); the board LED heartbeat runs while quiet, and each cycle reports probe/radio changes against the previous one
-- **Calibration** — keeps the 5V LED rail off, raises the 3V3 sensor rail for each reading rather than holding it on, and allows piece labeling
+There is no mode to select: the board boots into the `hw-test>` prompt, idles with the board LED heartbeat, and each key starts its application directly. The 5V LED rail stays off except while an application raises it on purpose, and every 3V3 sensor reading raises the sensor rail for its own duration rather than holding it on.
 
 ## USB Commands
 
 | Key | Action |
 |-----|--------|
-| `h` | Health mode |
-| `c` | Calibration mode |
-| `s` | Run the active mode test once |
-| `?` | Print the active mode and rail states |
-| `m` | Continuous readout of a slot with a live decoded piece (`<slot>m`, the number is required) |
-| `x` | Frozen monitor: waits without sampling, SPACE opens one clean 3 s measurement (`<slot>x`, the number is required) |
-| `j` | Start or resume jig mode: piece census then slot gains, no keypress during the walk (calibration only) |
-| `k` | Forget one slot's jig captures so the plan asks for it again: `<slot>k` (calibration only) |
+| `h` | Run the health cycle: rails, ADS1115 probes and radio, then report probe changes |
+| `s` | Run the piece threshold scan with the compiled per-slot rows |
+| `?` | Print the application key list |
+| `m` | Ask for a slot, then run the continuous monitor with a live decoded piece |
+| `f` | Ask for a slot, then run the frozen monitor: SPACE opens one clean 3 s measurement |
+| `T` | Ask for a slot, then run the empirical tune walk (offers a paused flash session back) |
+| `V` | Ask for a slot, then run the validation walk (offers a paused flash session back) |
+| `i` | Print the stored validation summary without resuming it |
+| `F` | Forget one validation slot or the whole campaign |
+| `j` | Jump the validation campaign to another slot |
 | `l` | LED test menu: 1 walk, 2-4 channels on LED 0-2, 5-9 animations, 0 all, `q` quits (5V rail is switched for the menu) |
 | `p` | Scan the 20 slots, build the production payload and send it to the car; the LEDs show the verdict (green ACK, amber empty, red refused, RF error no answer) |
 | `e` | Listen to `_box_`: prints the car's telemetry and log fragments until a key stops it |
 | `t` | Radio menu: `1` probes the chip over SPI, `2` prints the addresses and config, `3` sends a one command test program, `q` quits |
+| `r` | Ping the car and print its build and round trip |
 | `d` or `D` | Jump to the STM32 DFU bootloader; the PC link tool's `dfu` line starts with this `d` |
-| `reset` | Type the five letters in a row to reboot the MCU |
+| `R` | Reset the MCU |
+| `v` | Print the firmware build and wire protocol version |
 | `b` | Deep sleep (STOP): the chip sleeps until the wake button (PB9) is pressed; the USB port drops and comes back after the wake |
 
-Serial is USB CDC at 115200 baud. `delay` calls are time-sliced so typed keys always get through.
+Serial is USB CDC at 115200 baud. The shell waits are time-sliced so typed keys get through; the health cycle has two plain 3 s waits so no other application starts while it holds the 5 V rail.
 
 Typed keys are echoed back so you always see what the board received: `[SP]` marks SPACE, and a new line starts when the board consumes the Enter. The monitor stop echoes its stop key and annotates the burst tail it drains as `[dropped N]`.
 
@@ -61,26 +64,26 @@ Continuous readout of one slot while you work it, ~5 readings per second:
 
 ```text
 5m          # monitor slot 5 (the slot number is required)
-   [ADS module 2/5: I2C1 0x49, slot 5 = channel 1/4]
+   [ADS module 2/5: I2C1 0x48, slot 5 = channel 1/4]
    slot 5: raw=14025 min=14019 max=14027  TURN_RIGHT
    slot 5: raw=14026 min=14019 max=14027  TURN_RIGHT
    slot 5: raw=14024 min=14019 max=14027  TURN_RIGHT
    slot 5: raw=14025 min=14019 max=14027  TURN_RIGHT
-   [ADS module 2/5: I2C1 0x49, slot 5 = channel 1/4]
+   [ADS module 2/5: I2C1 0x48, slot 5 = channel 1/4]
    slot 5: raw=14025 min=14019 max=14027  TURN_RIGHT
    ...
 <any key>   # stop, prints a summary (n, mean, min, max, span)
 ```
 
-The readouts are grouped by four — one header per group reminds which ADS module and channel the slot sits on. Each line ends with the piece this slot's **compiled row** decodes right now (the same table the scan and the future production decode use, so a zeroed or stale row honestly shows `INVALID`/the wrong label — it reflects the firmware, not the RAM clusters). The running `min`/`max` are the point of the tool:
+The readouts are grouped by four — one header per group reminds which ADS module and channel the slot sits on. Each line ends with the piece this slot's **compiled row** decodes right now (the same table the scan and the production decode use, so a zeroed or stale row honestly shows `INVALID`/the wrong label — it reflects the firmware, not the RAM clusters). The running `min`/`max` are the point of the tool:
 
 - **Clamp check**: a max pinned near the top of the scale (~26400 on the 3V3 rail) means the 49E hall output is saturated — the piece is too strong or too close, not "reading high". Fix the physics (more air gap, glue spacer under the magnet), not the code
 - **Variance check**: span across a settled reading set shows the class spread; keep it well below the distance to the next class's range when pasting thresholds
-- Readouts sit inside the calibration mode: any typed key stops the monitor before it can consume a command
+- Any typed key stops the monitor before it can consume a command
 - **Stop drains the burst**: the key that stops the monitor also drops the rest of the serial burst typed while it ran, so a command typed mid-monitor must be retyped once the monitor has unwound
 - **Self-recovery**: a failed read re-inits the module (I2C1 bus restart + begin, I2C3 bit-bang re-init) and retries the read once — the `[RECOVERED]`/`[WARN]` line tells which bus healed
 
-## Slot Frozen Monitor (`x`)
+## Slot Frozen Monitor (`f`)
 
 One clean, self-contained measurement per keystroke: the monitor waits
 **without sampling**, and a SPACE opens a fixed 3 s window whose stats print
@@ -88,7 +91,7 @@ as a single line. Made for orientation sweeps, where rotating the piece
 between two measures would poison a running min/max.
 
 ```text
-5x          # frozen monitor on slot 5 (the slot number is required)
+5f          # frozen monitor on slot 5 (the slot number is required)
             # waits silently: nothing is read or accumulated
 <SPACE>     # measurement window: continuous reads for 3 s, then one line
    slot 5: n=9 mean=11342 min=11336 max=11358 span=22  TURN_LEFT
@@ -107,7 +110,7 @@ swallowed (one key, one measure).
 
 Full campaign recipe, in order:
 
-1. Flash the firmware, open the serial monitor, press `c` — calibration mode enables capture, and every reading raises the 3V3 sensor rail for its own duration
+1. Flash the firmware and open the serial monitor; the shell is ready at the `hw-test>` prompt, and every reading raises the 3V3 sensor rail for its own duration
 2. Run the jig walk (next section): `j`, then follow the prompts until the firmware prints the analysis, the verification sheet and the generated rows
 3. Paste the generated rows over the `BEGIN/END GENERATED PER-SLOT ROWS` block of `soft/emu-pc/targets/gbox/include/piece_thresholds.h`, rebuild and flash
 4. Verify: `s` runs the scan pass — every calibrated slot must decode its placed piece; watch real re-seating variance with `<slot>m` before trusting a boundary
@@ -127,7 +130,10 @@ asks for it again — ten seconds instead of a campaign.
 
 ## Jig Mode (Piece Census and Slot Gains)
 
-The measured bench path for a full table regeneration. Enter it in calibration mode with `j`. It replaces the game's slot-major walk with a type-major one: one piece stays in the operator's hand for a whole pass, and **no keypress is needed during the walk** — the reading says when a piece is in and when it has settled.
+The measured bench path for a full table regeneration. It replaces the
+game's slot-major walk with a type-major one: one piece stays in the
+operator's hand for a whole pass, and **no keypress is needed during the
+walk** — the reading says when a piece is in and when it has settled.
 
 ### Two Quantities, Not One
 
@@ -264,7 +270,7 @@ The journal holds 272 records of 12 bytes, well under the 8 kB page, and a fresh
 The radio link check: one key runs the whole chain production GBox runs when
 it validates a program, without running GBox itself.
 
-1. **Scan** — one mean reading per slot, decoded by `pieceForRaw`, the
+1. **Scan** — one mean reading per slot, decoded by `piece_decode()`, the
    single threshold walk every consumer of this firmware uses (monitors,
    scan and send cannot disagree). The walk **stops at the first `EMPTY`**:
    the pieces are a contiguous run, so an empty slot ends the sequence and
@@ -274,7 +280,7 @@ it validates a program, without running GBox itself.
    program.
 2. **Build** — `buildProgramFromPieces` from `shared_types/PieceProgram`
    (symlinked here), the very function the production GBox links
-3. **Send** — the resulting 32-byte `CommandPacket` on the `_car_` pipe
+3. **Send** — the resulting 32-byte `ProgramPacket` on the `_car_` pipe
 
 The chip is set up exactly like production `RadioController::begin()`: PA
 level and data rate from `config_radio.h` (1 MBps), 5-byte address, 32-byte
@@ -283,23 +289,23 @@ returning **true** means the car's radio answered the auto-ack — that is the
 delivery proof.
 
 ```text
-c                    # calibration mode (each read raises the 3V3 sensor rail)
-p                    # scan + build + transmit
+p                    # scan + build + transmit (each read raises the 3V3 sensor rail)
 --- SEND PIECES: scan -> build -> radio ---
    slot 1: raw=14896  FORWARD
    slot 2: raw=13472  EMPTY
 [send] slot 2 empty: sequence ends here
 [send] no LOOP_CALL in the main zone: loop zone not scanned
-[send] program: 1 command(s) [13]
+[send] program: main=1 [1] loop=0 []
 [send] radio.write 32 bytes -> ACK (car answered)
 ```
 
 The slot lines are the decode itself, so they are the first place to look
 when a run is refused: a slot reading `INVALID` (failed read, uncalibrated
 row or a value outside every band) **aborts the scan where it stands** and
-raises the build-error LEDs, instead of letting a wrong board travel on. A
-payload over 31 commands is refused by `buildProgramFromPieces` the same
-way. The car can never receive more than it can run.
+raises the build-error LEDs, instead of letting a wrong board travel on.
+`buildProgramFromPieces` refuses an invalid piece the same way. The
+`ProgramPacket` carries the 12 main slots and 8 loop slots, and the car
+expands the loop markers into its queue.
 
 The verdict also shows on the LEDs (the 5V rail is raised for the animation
 and put back after, like the LED menu):
@@ -308,7 +314,7 @@ and put back after, like the LED menu):
 |----------|---------|
 | green cascade | the car acknowledged the payload |
 | amber blink | empty board, nothing to send |
-| red blink | build refused (invalid slot or overflow), nothing transmitted |
+| red blink | build refused (invalid slot), nothing transmitted |
 | RF error | transmitted but no ACK: the car is absent or not listening |
 
 ## Car Stream (`e`)
@@ -370,9 +376,90 @@ path without a scanned board and is harmless whatever the car is doing.
 - **I2C buses**: four ADS1115 on hardware I2C1 (PB6/PB7), one on bit-banged I2C3 (PB4/PA8) — the I2C3 bus needs bit-bang recovery when it hangs
 - **Slot wiring**: slots 1-4 on the 0x4B module (ADDR→SCL), 5-8 on 0x48 (ADDR→GND), 9-12 on 0x4A (ADDR→SDA), 13-16 on 0x49 (ADDR→VCC), 17-20 on I2C3 0x4A (ADDR→SDA)
 - **LED**: 3-APA106 chain (data on PB8), powered from the 5V rail
-- **Rails**: 5V LED rail (PB14) and 3V3 sensor rail (PB15), each driven through an open-drain MOSFET gate (LOW = ON)
+- **Rails**: 5V LED rail (PB1) and 3V3 sensor rail (PB0), each driven through an open-drain MOSFET gate (LOW = ON)
 - **Radio**: NRF24L01 as in production
 - **Board LED** (PC13): heartbeat while idle
+
+## Flash Storage
+
+The board has no EEPROM. Persistent state lives in two dedicated STM32F411 flash sectors, read and written through the raw backend in `src/store.cpp`. `platformio.ini` caps the application at `262144` bytes (`0x40000`), so normal uploads stay below `0x08040000` and never overlap either record. Both records share the 1024-byte RAM buffer `store_buffer` (`STORE_BUFFER_SIZE`); each save erases its whole 128 KB sector and rewrites the record, so saves are throttled to avoid long stalls.
+
+| Record | Sector | Address | Sizes | Magic |
+|--------|--------|---------|-------|-------|
+| Tune in progress | sector 6 | `0x08040000` | 362 bytes (v1) | `TU` (`0x54 0x55`) |
+| Validation campaign | sector 7 | `0x0807E000` | 380 (v1), 382 (v2), 942 bytes (v3) | `VR` (`0x56 0x52`) |
+
+All multi-byte fields are little-endian. A record is valid only when its magic, version, session flag and checksum match, and when its position and phase fields are in range. The checksum is a wrapping 16-bit sum of every byte before the checksum field itself.
+
+### Tune record — version 1
+
+The tune walk keeps one record in sector 6, separate from validation so one erase can never touch the other. The header is 20 bytes:
+
+| Offset | Size | Field |
+|-------:|-----:|-------|
+| 0 | 1 | Magic `'T'` (`0x54`) |
+| 1 | 1 | Magic `'U'` (`0x55`) |
+| 2 | 1 | Version (`1`) |
+| 3 | 1 | Session valid (`1`) |
+| 4 | 1 | Current slot (`0..19`) |
+| 5 | 1 | Current piece (`0..19`) |
+| 6 | 1 | Position (`0..4`: centre, then four corners) |
+| 7 | 1 | Phase (`0` empty, `1` piece) |
+| 8 | 1 | Partial redo flag |
+| 9 | 1 | Redo start piece |
+| 10 | 1 | Redo end piece |
+| 11 | 1 | Reserved (`0xFF` after erase) |
+| 12 | 2 | Empty min (`u16`) |
+| 14 | 2 | Empty max (`u16`) |
+| 16 | 2 | Empty mean (`u16`) |
+| 18 | 2 | Empty samples (`u16`) |
+
+At offset 20 there are 20 piece entries of 17 bytes each, ending at 360: one `valid` byte, then `min`, `max`, `mean` and five position values as signed 16-bit values (`1 + 2 + 2 + 2 + 5 × 2 = 17`). The checksum is at offset 360..361, so the record is 362 bytes. A completed tune erases the sector instead of writing a done record. A bad magic, version, checksum or out-of-range field makes the loader ignore the record and start fresh.
+
+### Validation record — common layout
+
+The validation record starts at `0x0807E000` in sector 7. The first blocks did not move between versions:
+
+| Offset | Size | Field |
+|-------:|-----:|-------|
+| 0 | 1 | Magic `'V'` (`0x56`) |
+| 1 | 1 | Magic `'R'` (`0x52`) |
+| 2 | 1 | Version (`1`, `2` or `3`) |
+| 3 | 1 | Session valid (`1`) |
+| 4 | 1 | Current slot (`0..19`) |
+| 5 | 1 | Current piece (`0..19`) |
+| 6 | 1 | Next piece (`1..20`) |
+| 7 | 1 | Phase (`0` empty, `1` wait piece, `2` settle, `3` sweep, `4` verdict, `5` wait remove, `6` slot done) |
+| 8 | 2 | Empty mean (`u16`) |
+| 10 | 8 | Current slot threshold row: four `u16` columns |
+| 18 | 280 | Current slot piece detail: 20 entries × 14 bytes |
+| 298 | 80 | Slot summary: 20 slots × 4 bytes (`ok`, `fail`, `skip`, `done`) |
+| 378 | 1 | Jump detour return valid (version 2 and 3) |
+| 379 | 1 | Jump detour return slot (version 2 and 3) |
+
+Each current-piece detail entry is 14 bytes: `result` (`u8`: `0` none, `1` ok, `2` fail, `3` skip), `min` (`i16`), `max` (`i16`), `samples` (`u16`), `bad` (`u16`), `read_fail` (`u16`), `first_bad` (`i16`), `first_bad_type` (`u8`). The detailed stats are only stored for the current slot; that is enough to resume the walk exactly where it stopped.
+
+### Validation record versions
+
+| Version | Checksum | Total | Added compared with the previous version |
+|---------|----------|-------|-----------------------------------------|
+| 1 | 378..379 | 380 bytes | First format: current slot row and piece detail, per-slot summaries |
+| 2 | 380..381 | 382 bytes | Jump detour return point at 378..379; checksum moved to 380..381 |
+| 3 | 940..941 | 942 bytes | Per-slot row snapshots and per-slot piece verdicts for all 20 slots |
+
+Version 3 appends two blocks after the version 2 layout:
+
+| Offset | Size | Field |
+|-------:|-----:|-------|
+| 380 | 160 | Per-slot threshold rows: 20 slots × 4 `u16` columns, the compiled row snapshot when the record was saved |
+| 540 | 400 | Per-slot piece verdicts: 20 slots × 20 result bytes |
+| 940 | 2 | Checksum (`u16`) |
+
+In a version 3 record, the per-slot piece block carries the result code for every piece of every slot, including slots already finished. `0xFF` in that block marks an unknown legacy verdict: version 1 and 2 records only had per-piece detail for the current slot, so when they are read or upgraded, finished slots from those records have no per-piece identity and are marked unknown until revalidated. The loader still accepts versions 1 and 2; the next save writes version 3.
+
+When version 3 is loaded, every slot's stored threshold row is compared with the current compiled table. A changed boundary invalidates only the piece families whose band edges moved: `col0` affects green and yellow, `col1` affects yellow, `col2` affects red, and `col3` affects red and blue. The unaffected verdicts stay in the record, the affected pieces are cleared, the slot becomes incomplete again if needed, and the next walk resumes at the first affected piece instead of restarting the whole slot. If an affected family belongs to a legacy slot with unknown verdicts (`0xFF`), the whole slot is cleared because its piece-level detail is not available. Without a row change, the saved verdicts and slot summaries are restored as they are.
+
+A save flushes every four verdicts, and immediately on pause (`q`), slot completion, row-change reconciliation and explicit user actions, so a reset loses at most three verdicts. Clearing the whole campaign or forgetting all validation erases sector 7; the tune record in sector 6 is untouched.
 
 ## Building and Flashing
 
@@ -404,14 +491,14 @@ APA106 init: 3 pixel(s) on PB8, first frame sent (all dark)
    waiting for a key ('?' for help)
 ```
 
-Then on `s` (the LED menu and animations can run in between with `l`):
+Then on `h` (the LED menu and animations can run in between with `l`):
 
 ```
-[health] cycle start ('c' = calibration, '?' = status)
+[health] cycle start
 -> TURNING ON 5V_SWITCHED (LED Cache)...
 ...
 --- ADS1115 TEST DONE ---
-Cycle complete. 's' reruns the test.
+Cycle complete. 'h' reruns the test.
 ```
 
-After the health cycle, the firmware idles silently and only wakes to report probe changes or USB keys — `'s'` re-runs the test at will, `'l'` opens the LED test menu, whose `0` runs the power-on/power-off animations the health cycle used to play.
+After the health cycle, the firmware idles silently and only wakes to report probe changes or USB keys — `'h'` re-runs the test at will, `'l'` opens the LED test menu, whose `0` runs the power-on/power-off animations the health cycle used to play.

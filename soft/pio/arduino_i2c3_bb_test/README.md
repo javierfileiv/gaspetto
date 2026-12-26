@@ -20,7 +20,7 @@ The STM32F411CE's hardware I2C3 peripheral on PB4/PA8 pins has reliability issue
 - **Board**: STM32F411CE BlackPill
 - **I2C3 Pins**: PB4 (SDA), PA8 (SCL)
 - **Device**: ADS1115 ADC module at address 0x4A (ADDR pin connected to SDA)
-- **Power**: 3V3 sensor rail controlled by PB15 (PIN_MOSFET_3V3_SENSORS)
+- **Power**: 3V3 sensor rail controlled by PB0 (PIN_MOSFET_3V3_SENSORS)
 
 ## Building and Flashing
 

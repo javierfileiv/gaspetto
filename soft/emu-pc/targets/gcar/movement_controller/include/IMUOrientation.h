@@ -23,6 +23,9 @@
 #define IMU_IDLE_YAW_DAMP_RATE 0.25f /* per second fraction toward zero when idle. */
 #endif
 
+/* Define IMU_AUTO_CALIBRATE at build time to average fresh offsets at every
+ * boot; without it the offsets measured on the reference GCar are used */
+
 class IMUOrientation : public IMUOrientationInterface {
 public:
     bool begin(uint8_t addr = 0x68, TwoWire *theWire = &Wire) override;
@@ -45,6 +48,18 @@ public:
     {
         return lastGyroZDeg;
     }
+    float rawGyroZDeg() const override
+    {
+        return lastRawGyroZDeg;
+    }
+    float sampleDtSeconds() const override
+    {
+        return lastDtSeconds;
+    }
+    float accelMagnitude() const override
+    {
+        return lastAccelMagnitude;
+    }
 
     void zeroYaw() override
     {
@@ -54,6 +69,8 @@ public:
 private:
     Adafruit_MPU6050 mpu;
     Offsets offsets;
+    uint8_t address_ = IMU_I2C_ADDR;
+    TwoWire *bus_ = nullptr;
 
     /* Simple complementary filter parameters. */
     const float alpha = 0.96f; /* gyro weight. */
@@ -62,6 +79,11 @@ private:
     float rollDeg{ 0 }, pitchDeg{ 0 }, yawDeg{ 0 };
     unsigned long prevMicros{ 0 };
     float lastGyroZDeg{ 0 };
+    float lastRawGyroZDeg{ 0 };
+    float lastDtSeconds{ 0 };
+    float lastAccelMagnitude{ 0 };
     float gyroZBias{ 0 };
     bool lastGyroSpike{ false };
+    uint8_t zeroSampleCount{ 0 };
+    uint32_t lastRecoveryMs{ 0 };
 };

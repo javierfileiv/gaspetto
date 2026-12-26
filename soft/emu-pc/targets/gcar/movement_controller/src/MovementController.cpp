@@ -371,6 +371,18 @@ void MovementController::checkTelemetry()
     unsigned long currentTime = millis();
     if (currentTime - lastTelemetryMs >= telemetryIntervalMs) {
         TelemetryPacket telemetry = buildTelemetryPacket();
+
+        LOG(F("IMU debug: yaw="));
+        LOG(_imu.yaw(), 2);
+        LOG(F(" rawGz="));
+        LOG(_imu.rawGyroZDeg(), 1);
+        LOG(F(" gz="));
+        LOG(_imu.gyroZDeg(), 1);
+        LOG(F(" dt="));
+        LOG(_imu.sampleDtSeconds(), 4);
+        LOG(F(" accel="));
+        LOG(_imu.accelMagnitude(), 2);
+        LOGLN();
         telemetryCallback(telemetry);
         lastTelemetryMs = currentTime;
     }

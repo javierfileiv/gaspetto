@@ -38,6 +38,11 @@ public:
         serviceStatus();
     }
 
+    void serviceSleepNow()
+    {
+        serviceSleep();
+    }
+
     void showHealth(bool ok)
     {
         showHealthStatus(ok);
@@ -46,6 +51,11 @@ public:
     void setSystemOk(bool ok)
     {
         systemOk_ = ok;
+    }
+
+    bool systemOk() const
+    {
+        return systemOk_;
     }
 
     const char *pieceName(BoxPieceId piece) const
@@ -457,6 +467,114 @@ TEST(GBoxFsmTest, WorkReadsARadioPacketWithoutAnsweringTelemetry)
     EXPECT_EQ(rig.box.getCurrentState(), &rig.idleState);
 }
 
+TEST(GBoxFsmTest, StateCommandPrintsBoxSpiRadioAndAds)
+{
+    BoxTestRig rig;
+
+    testing::internal::CaptureStdout();
+    rig.box.printState();
+    const std::string out = testing::internal::GetCapturedStdout();
+
+    EXPECT_NE(out.find("Box: state=IDLE, system=OK, scan=no, program=idle"), std::string::npos);
+    EXPECT_NE(out.find("Box SPI: OK (nRF24 register read)"), std::string::npos);
+    EXPECT_NE(out.find("Box radio: OK, quiet=no, link=Unknown, no answer yet"), std::string::npos);
+    EXPECT_NE(out.find("Box I2C1: 0x4B=OK 0x48=OK 0x4A=OK 0x49=OK"), std::string::npos);
+    EXPECT_NE(out.find("Box I2C3: 0x4A=OK"), std::string::npos);
+}
+
+TEST(GBoxFsmTest, StateCommandReflectsActiveBoxFlags)
+{
+    BoxTestRig rig;
+    ProgramPacket packet = {};
+
+    packet.mainCount = 1;
+    packet.main[0] = static_cast<uint8_t>(CommandId::MOTOR_FORWARD);
+
+    EXPECT_CALL(rig.mockRf24, _stopListening());
+    EXPECT_CALL(rig.mockRf24, _startWrite(_, sizeof(ProgramPacket), false)).WillOnce(Return(true));
+    EXPECT_CALL(rig.mockRf24, _txStandBy(_, _)).WillOnce(Return(true));
+    EXPECT_CALL(rig.mockRf24, _startListening());
+    ASSERT_TRUE(rig.box.sendProgram(packet));
+    EXPECT_CALL(rig.mockRf24, _stopListening());
+    rig.radioController.setQuiet(true);
+    rig.box.startScanning();
+
+    testing::internal::CaptureStdout();
+    rig.box.printState();
+    std::string out = testing::internal::GetCapturedStdout();
+
+    EXPECT_NE(out.find("scan=yes, program=running"), std::string::npos);
+    EXPECT_NE(out.find("Box radio: OK, quiet=yes"), std::string::npos);
+
+    rig.box.runProgramDoneAnimation();
+    testing::internal::CaptureStdout();
+    rig.box.printState();
+    out = testing::internal::GetCapturedStdout();
+    EXPECT_NE(out.find("program=done"), std::string::npos);
+}
+
+TEST(GBoxFsmTest, StateCommandPrintsTheFreshCarStatus)
+{
+    BoxTestRig rig;
+    CarStatusPacket answer = {};
+
+    answer.tag = static_cast<uint8_t>(PacketTag::Status);
+    answer.state = static_cast<uint8_t>(StateId::PROCESSING);
+    answer.movement = 4;
+    answer.speed = 34;
+    answer.trim = 5;
+    answer.mainQueue = 2;
+    answer.priorityQueue = 1;
+
+    rig.mockRf24.simulateReceivedPacket(1, &answer, sizeof(answer));
+
+    EXPECT_CALL(rig.mockRf24, _available(_)).WillOnce(Return(true));
+    EXPECT_CALL(rig.mockRf24, _read(_, sizeof(CommandPacket)));
+    EXPECT_CALL(rig.mockRf24, _stopListening());
+    EXPECT_CALL(rig.mockRf24, _startWrite(_, sizeof(CarStatusPacket), false))
+            .WillOnce(testing::Invoke([](const void *buf, uint8_t len, bool) {
+                CarStatusPacket request = {};
+                std::memcpy(&request, buf, len);
+                EXPECT_EQ(static_cast<uint8_t>(PacketTag::StatusRequest), request.tag);
+                return true;
+            }));
+    EXPECT_CALL(rig.mockRf24, _txStandBy(_, _)).WillOnce(Return(true));
+    EXPECT_CALL(rig.mockRf24, _startListening());
+
+    microsCounter.store(0);
+    testing::internal::CaptureStdout();
+    ASSERT_TRUE(rig.box.printCarState());
+    const std::string out = testing::internal::GetCapturedStdout();
+
+    EXPECT_NE(out.find("Car: state=PROCESSING, movement=TURN_LEFT, speed=34, trim=5, queues=2/1"),
+              std::string::npos);
+}
+
+TEST(GBoxFsmTest, StateCommandReportsACarThatDoesNotAnswer)
+{
+    BoxTestRig rig;
+
+    EXPECT_CALL(rig.mockRf24, _available(_)).WillRepeatedly(Return(false));
+    EXPECT_CALL(rig.mockRf24, _stopListening()).Times(testing::AnyNumber());
+    EXPECT_CALL(rig.mockRf24, _startWrite(_, sizeof(CarStatusPacket), false))
+            .WillRepeatedly(testing::Invoke([](const void *, uint8_t, bool) {
+                microsCounter.fetch_add(1000U * 1000U);
+                return true;
+            }));
+    EXPECT_CALL(rig.mockRf24, _txStandBy(_, _))
+            .Times(testing::AnyNumber())
+            .WillRepeatedly(Return(true));
+    EXPECT_CALL(rig.mockRf24, _startListening()).Times(testing::AnyNumber());
+
+    microsCounter.store(0);
+    testing::internal::CaptureStdout();
+    EXPECT_FALSE(rig.box.printCarState());
+    const std::string out = testing::internal::GetCapturedStdout();
+
+    EXPECT_NE(out.find("Car: no answer (status timeout)"), std::string::npos);
+    microsCounter.store(0);
+}
+
 namespace
 {
 void expectProgramSend(BoxTestRig &rig)
@@ -475,6 +593,13 @@ ProgramPacket forwardProgram()
     packet.main[0] = static_cast<uint8_t>(CommandId::MOTOR_FORWARD);
     return packet;
 }
+
+int gSleepCalls = 0;
+
+void countSleepCall()
+{
+    ++gSleepCalls;
+}
 } /* namespace */
 
 TEST(GBoxFsmTest, HealthCheckMarksTheSystemOk)
@@ -482,6 +607,41 @@ TEST(GBoxFsmTest, HealthCheckMarksTheSystemOk)
     BoxTestRig rig;
 
     EXPECT_TRUE(rig.box.runHealthCheck());
+}
+
+TEST(GBoxFsmTest, SuccessfulScanRecoversSystemOkAfterBootFailure)
+{
+    BoxTestRig rig;
+
+    rig.box.setSystemOk(false);
+    gbox_test::injectEmptyBoard(rig.box);
+
+    ASSERT_EQ(rig.box.postEvent(makeButtonPressedEvent()), 0);
+    rig.box.work();
+
+    EXPECT_TRUE(rig.box.systemOk());
+    EXPECT_EQ(rig.box.getCurrentState(), &rig.idleState);
+}
+
+TEST(GBoxFsmTest, FailedScanKeepsSystemOkFalseAndSkipsTheBuild)
+{
+    BoxTestRig rig;
+
+    rig.box.setSystemOk(true);
+    setenv("ADS_BEGIN_FAIL", "1", 1);
+
+    EXPECT_CALL(rig.mockRf24, _stopListening()).Times(0);
+    EXPECT_CALL(rig.mockRf24, _startWrite(_, _, _)).Times(0);
+    EXPECT_CALL(rig.mockRf24, _txStandBy(_, _)).Times(0);
+    EXPECT_CALL(rig.mockRf24, _startListening()).Times(0);
+
+    ASSERT_EQ(rig.box.postEvent(makeButtonPressedEvent()), 0);
+    rig.box.work();
+
+    EXPECT_FALSE(rig.box.systemOk());
+    EXPECT_EQ(rig.box.getCurrentState(), &rig.idleState);
+
+    unsetenv("ADS_BEGIN_FAIL");
 }
 
 TEST(GBoxFsmTest, HealthStatusLightsTheBuildPixel)
@@ -544,7 +704,7 @@ TEST(GBoxFsmTest, VersionAnswerTurnsTheMiddlePixelGreen)
     answer.build = 42;
     std::strncpy(answer.version, "abc1234", sizeof(answer.version) - 1);
 
-    microsCounter.store(1000U * 1000U);
+    microsCounter.store(1500U * 1000U);
     rig.mockRf24.simulateReceivedPacket(1, &answer, sizeof(answer));
 
     EXPECT_CALL(rig.mockRf24, _available(_)).WillOnce(Return(true));
@@ -720,4 +880,61 @@ TEST(GBoxFsmTest, PieceNamesCoverEveryPiece)
     EXPECT_STREQ(rig.box.pieceName(BoxPieceId::TURN_LEFT), "TURN_LEFT");
     EXPECT_STREQ(rig.box.pieceName(BoxPieceId::LOOP_CALL), "LOOP_CALL");
     EXPECT_STREQ(rig.box.pieceName(static_cast<BoxPieceId>(99)), "INVALID");
+}
+
+TEST(GBoxFsmTest, SleepsAfterTenMinutesOfInactivity)
+{
+    BoxTestRig rig;
+
+    gSleepCalls = 0;
+    rig.box.setLowPowerModeCallback(countSleepCall);
+
+    microsCounter.store((GBOX_SLEEP_AFTER_MS - 1UL) * 1000UL);
+    rig.box.serviceSleepNow();
+    EXPECT_EQ(gSleepCalls, 0);
+
+    microsCounter.store(GBOX_SLEEP_AFTER_MS * 1000UL);
+    rig.box.serviceSleepNow();
+    EXPECT_EQ(gSleepCalls, 1);
+
+    microsCounter.store(0);
+}
+
+TEST(GBoxFsmTest, UserActivityRestartsTheInactivityDelay)
+{
+    BoxTestRig rig;
+
+    gSleepCalls = 0;
+    rig.box.setLowPowerModeCallback(countSleepCall);
+
+    microsCounter.store((GBOX_SLEEP_AFTER_MS - 1UL) * 1000UL);
+    rig.box.noteActivity(millis());
+
+    microsCounter.fetch_add(1000UL);
+    rig.box.serviceSleepNow();
+    EXPECT_EQ(gSleepCalls, 0);
+
+    microsCounter.fetch_add((GBOX_SLEEP_AFTER_MS - 1UL) * 1000UL);
+    rig.box.serviceSleepNow();
+    EXPECT_EQ(gSleepCalls, 1);
+
+    microsCounter.store(0);
+}
+
+TEST(GBoxFsmTest, RunningProgramPreventsSleep)
+{
+    BoxTestRig rig;
+
+    gSleepCalls = 0;
+    rig.box.setLowPowerModeCallback(countSleepCall);
+    expectProgramSend(rig);
+    ASSERT_TRUE(rig.box.sendProgram(forwardProgram()));
+
+    microsCounter.store(GBOX_SLEEP_AFTER_MS * 1000UL);
+    rig.box.serviceSleepNow();
+
+    EXPECT_EQ(gSleepCalls, 0);
+    EXPECT_TRUE(rig.box.isProgramRunning());
+
+    microsCounter.store(0);
 }

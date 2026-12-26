@@ -28,11 +28,13 @@ void enter_low_power_mode(void);
 class Fixture : public ::testing::Test {
 public:
     Fixture()
-            : radioController(_mock_RF24, &eventQueue, test_writing_addr, test_reading_addr)
+            : radioController(_mock_RF24, &eventQueue, test_writing_addr, test_reading_addr,
+                              &priorityEventQueue)
             , _mock_movementController()
             , eventQueue()
+            , priorityEventQueue()
             , ctx{ &eventQueue, &_mock_movementController, &radioController, nullptr,
-                   &idleState,  &processingState,          MOTOR_FREQ }
+                   &idleState,  &processingState,          MOTOR_FREQ,       &priorityEventQueue }
             , gaspettoCar(ctx)
     {
     }
@@ -91,6 +93,7 @@ protected:
 
 private:
     EventQueue eventQueue;
+    PriorityEventQueue priorityEventQueue;
     testing::StrictMock<MockMovementController> _mock_movementController;
     testing::StrictMock<MockArduino> _mock_arduino;
     testing::StrictMock<MockRF24> _mock_RF24;

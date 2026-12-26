@@ -9,18 +9,23 @@ void ProcessingState::enter()
     bool isEmpty = false;
     const bool appending = box->isProgramRunning();
 
-    box->restoreFromStop();
     box->setSensorRailEnabled(true);
 
     /* The scan animation belongs to a fresh program. When one is already
      * running, the yellow breath keeps the strip instead: the new program is
      * only added to the car's queue, and the car keeps working */
     if (!appending) {
-        box->runScanAnimation();
+        box->startScanAnimation();
     }
-    box->scanSlots();
+    const bool scanOk = box->scanSlots();
+    if (!appending) {
+        box->stopScanAnimation();
+    }
 
-    const bool programReady = box->buildProgram(packet, isEmpty);
+    /* A failed scan or radio check must not reach the build/send path: the
+     * health result was refreshed by scanSlots(), so hot-replugged cables
+     * recover on this scan while a still-broken board refuses the program */
+    const bool programReady = scanOk && box->buildProgram(packet, isEmpty);
     box->setSensorRailEnabled(false);
 
     if (!programReady) {

@@ -22,15 +22,21 @@ class RadioController : public Log {
 public:
     using OtaHandler = void (*)(const OtaPacket &packet);
     using ProgramDoneHandler = void (*)(void);
+    /* Fill the payload fields of a Status answer; the radio stamps the tag */
+    using StatusProvider = void (*)(CarStatusPacket &packet);
 
     RadioController(RF24 &radio, EventQueue *gaspettoQueue, const uint8_t writing_addr[5],
-                    const uint8_t reading_addr[5]);
+                    const uint8_t reading_addr[5], PriorityEventQueue *priorityQueue = nullptr);
     void init();
     void processRadio();
     void sendEvent(Event evt);
     EventQueue *getRadioQueue();
     bool sendBuffer(const void *data, uint8_t len);
     bool isChipConnected();
+    /* Put the nRF24 to power-down before STOP and bring it back to RX after
+     * wake, keeping its configuration untouched */
+    void powerDown();
+    void powerUp();
 
     /** setOtaHandler(): Install the receiver of an image transfer
      * @handler: called for every OTA packet; null drops them
@@ -41,6 +47,24 @@ public:
      * program notice; null ignores it */
     void setProgramDoneHandler(ProgramDoneHandler handler);
 
+    /** setStatusProvider(): Install the builder that answers a StatusRequest
+     * with this device's state; null ignores the request */
+    void setStatusProvider(StatusProvider provider);
+
+    /** carStatusSequence(): increments on every received Status packet, so a
+     * requester can wait for a fresh answer instead of an old cached one */
+    uint32_t carStatusSequence() const
+    {
+        return carStatusSeq;
+    }
+
+    /** carStatus(): the last car status answer received; only valid once
+     * carStatusSequence() is non-zero */
+    const CarStatusPacket &carStatus() const
+    {
+        return peerStatus;
+    }
+
     /** setLogPeerPrefix(): Name the device whose log lines arrive on the
      * radio, so they can be told apart from this device's own lines */
     void setLogPeerPrefix(const char *prefix);
@@ -50,6 +74,13 @@ public:
     uint32_t lastVersionMs() const
     {
         return versionLastMs;
+    }
+
+    /** lastVersionRequestMs(): when the last VersionRequest arrived; a
+     * periodically sleeping car uses it to arm the next listen window */
+    uint32_t lastVersionRequestMs() const
+    {
+        return versionRequestLastMs;
     }
 
     /** peerBusy(): the last Version answer said the other side still has a
@@ -116,6 +147,9 @@ private:
      * soon as the queue cannot take another one */
     bool enqueueCommands(const uint8_t *commands, uint8_t count);
 
+    /* Route one event to the priority queue or the normal application queue */
+    bool enqueueApplicationEvent(Event evt);
+
     /* Reassemble one received log fragment and print the line once the
      * final piece arrives */
     void handleLogFragment(const uint8_t *buffer);
@@ -123,19 +157,28 @@ private:
     /* Answer a VersionRequest with this build's identity */
     void respondVersion();
 
+    /* Answer a StatusRequest with the installed provider, when any */
+    void respondStatus();
+
     RF24 &_radio;
     uint8_t writing_addr[5];
     uint8_t reading_addr[5];
     EventQueue radioQueue;
     EventQueue *gaspettoQueue;
+    PriorityEventQueue *priorityGaspettoQueue;
     OtaHandler otaHandler = nullptr;
     ProgramDoneHandler programDoneHandler = nullptr;
+    StatusProvider statusProvider = nullptr;
     const char *logPeerPrefix = nullptr;
+    CarStatusPacket peerStatus = {};
+    uint32_t carStatusSeq = 0;
     bool otaWarningShown = false;
     bool radioQuiet = false;
+    bool radioUnavailable = false;
     uint8_t logLine[64];
     uint8_t logLineLen;
     uint32_t versionLastMs = 0;
+    uint32_t versionRequestLastMs = 0;
     uint16_t versionBuild = 0;
     uint8_t versionWire = 0;
     bool versionBusy = false;

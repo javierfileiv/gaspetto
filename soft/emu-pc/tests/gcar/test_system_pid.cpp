@@ -70,12 +70,14 @@ protected:
     /* Real objects. */
     MovementController movementController{ mockMotorControl, mockIMU };
     EventQueue eventQueue;
-    RadioController radioController{ mockRF24, &eventQueue, sys_writing_addr, sys_reading_addr };
+    PriorityEventQueue priorityEventQueue;
+    RadioController radioController{ mockRF24, &eventQueue, sys_writing_addr, sys_reading_addr,
+                                     &priorityEventQueue };
 
     IdleState idleState;
     ProcessingState processingState;
     Context ctx{ &eventQueue, &movementController, &radioController, nullptr,
-                 &idleState,  &processingState,    MOTOR_FREQ };
+                 &idleState,  &processingState,    MOTOR_FREQ,       &priorityEventQueue };
     GCar gaspettoCar{ ctx };
 
     /* Simulated time and IMU state. */
@@ -495,6 +497,12 @@ TEST_F(SystemPIDTest, QueuedMovementsRunOneAfterTheOther)
     for (int cycle = 0; cycle < 100 && isInState(StateId::PROCESSING); ++cycle) {
         runWorkCycles(1);
     }
+    ASSERT_TRUE(isInState(StateId::IDLE));
+    ASSERT_EQ(eventQueue.GetSize(), 1);
+
+    /* The queued turn waits for the chassis to settle before it starts */
+    const int settleCycles = (QUEUE_SETTLE_MS + PID_PERIOD_MS - 1) / PID_PERIOD_MS;
+    runWorkCycles(settleCycles - 1);
     ASSERT_TRUE(isInState(StateId::IDLE));
     ASSERT_EQ(eventQueue.GetSize(), 1);
 

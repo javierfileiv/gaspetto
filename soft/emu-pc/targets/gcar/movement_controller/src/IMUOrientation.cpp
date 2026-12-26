@@ -7,6 +7,21 @@
 namespace
 {
 Log imuLog;
+
+#ifndef IMU_AUTO_CALIBRATE
+/* Offsets measured once on the reference GCar, in sensor units: acceleration
+ * in m/s^2 and gyro in rad/s. Define IMU_AUTO_CALIBRATE to measure new ones
+ * at every boot instead */
+constexpr float kAccOffsetX = -0.7929f;
+constexpr float kAccOffsetY = 0.1599f;
+constexpr float kAccOffsetZ = 1.9212f;
+constexpr float kGyroOffsetX = -0.0346f;
+constexpr float kGyroOffsetY = 0.0158f;
+constexpr float kGyroOffsetZ = 0.0100f;
+#endif
+
+constexpr uint8_t kZeroSampleLimit = 10;
+constexpr uint32_t kRecoveryIntervalMs = 1000;
 }
 
 // Conversion
@@ -16,18 +31,41 @@ Log imuLog;
 
 bool IMUOrientation::begin(uint8_t addr, TwoWire *theWire)
 {
-    if (!mpu.begin(addr, theWire)) {
-        return false;
+    constexpr uint8_t kMaxAttempts = 3;
+
+    address_ = addr;
+    bus_ = theWire;
+
+    for (uint8_t attempt = 0; attempt < kMaxAttempts; ++attempt) {
+        if (mpu.begin(addr, theWire)) {
+            mpu.setAccelerometerRange(MPU6050_RANGE_4_G);
+            mpu.setGyroRange(MPU6050_RANGE_500_DEG);
+            mpu.setFilterBandwidth(MPU6050_BAND_21_HZ);
+
+            const bool configured = mpu.getAccelerometerRange() == MPU6050_RANGE_4_G &&
+                                    mpu.getGyroRange() == MPU6050_RANGE_500_DEG &&
+                                    mpu.getFilterBandwidth() == MPU6050_BAND_21_HZ;
+            if (configured) {
+                prevMicros = micros();
+                gyroZBias = 0.0f;
+                lastGyroZDeg = 0.0f;
+                lastRawGyroZDeg = 0.0f;
+                lastAccelMagnitude = 0.0f;
+                zeroSampleCount = 0;
+                return true;
+            }
+            imuLog.logln(F("IMU config readback mismatch, retrying"));
+        }
+        delay(10);
     }
-    mpu.setAccelerometerRange(MPU6050_RANGE_4_G);
-    mpu.setGyroRange(MPU6050_RANGE_500_DEG);
-    mpu.setFilterBandwidth(MPU6050_BAND_21_HZ);
-    prevMicros = micros();
-    return true;
+
+    imuLog.logln(F("IMU initialization failed"));
+    return false;
 }
 
 void IMUOrientation::calibrate(bool print)
 {
+#ifdef IMU_AUTO_CALIBRATE
     // Warm up
     for (int i = 0; i < 50; i++) {
         sensors_event_t a, g, temp;
@@ -53,8 +91,20 @@ void IMUOrientation::calibrate(bool print)
     offsets.gyroX = sumGx / N;
     offsets.gyroY = sumGy / N;
     offsets.gyroZ = sumGz / N;
+#else
+    offsets.accX = kAccOffsetX;
+    offsets.accY = kAccOffsetY;
+    offsets.accZ = kAccOffsetZ;
+    offsets.gyroX = kGyroOffsetX;
+    offsets.gyroY = kGyroOffsetY;
+    offsets.gyroZ = kGyroOffsetZ;
+#endif
     if (print) {
+#ifdef IMU_AUTO_CALIBRATE
         imuLog.logln(F("IMU Calibration complete"));
+#else
+        imuLog.logln(F("IMU fixed offsets"));
+#endif
         imuLog.log(F("Acc Offsets: "));
         imuLog.log(offsets.accX, 4);
         imuLog.log(',');
@@ -84,9 +134,40 @@ void IMUOrientation::update()
 {
     sensors_event_t a, g, temp;
     mpu.getEvent(&a, &g, &temp);
+
+    const bool allZero = a.acceleration.x == 0.0f && a.acceleration.y == 0.0f &&
+                         a.acceleration.z == 0.0f && g.gyro.x == 0.0f && g.gyro.y == 0.0f &&
+                         g.gyro.z == 0.0f;
+    if (allZero) {
+        if (zeroSampleCount < 255) {
+            ++zeroSampleCount;
+        }
+        if (zeroSampleCount >= kZeroSampleLimit) {
+            zeroSampleCount = 0;
+            const uint32_t nowMs = millis();
+            if ((nowMs - lastRecoveryMs) >= kRecoveryIntervalMs) {
+                lastRecoveryMs = nowMs;
+                imuLog.logln(F("IMU zero readings, reinitializing"));
+                if (begin(address_, bus_)) {
+                    imuLog.logln(F("IMU reinitialized"));
+                } else {
+                    imuLog.logln(F("IMU reinitialization failed"));
+                }
+                prevMicros = micros();
+                return;
+            }
+        }
+    } else {
+        zeroSampleCount = 0;
+    }
+
     unsigned long now = micros();
     float dt = (now - prevMicros) / 1000000.0f;
     prevMicros = now;
+    lastDtSeconds = dt;
+    lastAccelMagnitude =
+            sqrt(a.acceleration.x * a.acceleration.x + a.acceleration.y * a.acceleration.y +
+                 a.acceleration.z * a.acceleration.z);
     // Apply offsets
     float ax = a.acceleration.x - offsets.accX;
     float ay = a.acceleration.y - offsets.accY;
@@ -94,6 +175,7 @@ void IMUOrientation::update()
     float gx = (g.gyro.x - offsets.gyroX) * RAD_TO_DEG; // deg/s
     float gy = (g.gyro.y - offsets.gyroY) * RAD_TO_DEG;
     float rawGz = (g.gyro.z - offsets.gyroZ) * RAD_TO_DEG;
+    lastRawGyroZDeg = rawGz;
 
     // Spike rejection
     bool spike = fabs(rawGz) > IMU_GYROZ_SPIKE_REJECT_DEG_S;

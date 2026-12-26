@@ -3,6 +3,7 @@
  * constants and functions each module exposes to the others. Not a
  * library API: everything here is specific to this bench application */
 #include "CommandPacket.h"
+#include "led_strip.h"
 #include "piece_thresholds.h"
 #include "pin_definitions.h"
 
@@ -42,15 +43,6 @@ struct CalibrationStats
     bool initialized;
     int16_t minRaw;
     int16_t maxRaw;
-};
-
-/* Runtime test modes, switched over the USB CDC port. Health runs the
- * connectivity cycle each pass; Calibration watches piece ADC values, with
- * the sensor rail raised per reading rather than held on for the session */
-enum class TestMode : uint8_t
-{
-    Health,
-    Calibration,
 };
 
 struct AdsTestEntry
@@ -95,8 +87,48 @@ const char *scan_label_name(int index);
  * reading says when it settled and the blink says when to move */
 void tune_begin(uint8_t slot);
 bool tune_is_active();
+bool tune_session_paused();
+void tune_print_resume_point();
+void tune_resume();
 void tune_poll();
 void tune_key(char key);
+
+/* ========================================== */
+/* store.cpp - shared record buffer and flash backends */
+/* ========================================== */
+/* Both the validation campaign and the tune in progress encode a byte record.
+ * The buffer holds one record at a time; the validation record is written in
+ * sector 7 and the tune record in sector 6, so the two erases never overlap */
+constexpr uint16_t STORE_BUFFER_SIZE = 1024;
+
+void store_reset();
+uint8_t store_get_u8(uint16_t position);
+uint16_t store_get_u16(uint16_t position);
+void store_put_u8(uint16_t position, uint8_t value);
+void store_put_u16(uint16_t position, uint16_t value);
+uint16_t store_checksum(uint16_t end);
+
+/* Raw flash sector, one per record so the two never share an erase */
+void store_flash_load(uint32_t address, uint16_t size);
+bool store_flash_save(uint32_t address, uint32_t sector, uint16_t size);
+bool store_flash_erase(uint32_t sector);
+
+/* ========================================== */
+/* validate.cpp - validate every piece against the compiled rows */
+/* ========================================== */
+/* Walk the real pieces through a sweep window per piece and decode every
+ * reading with the compiled per-slot row. The session stays in RAM so q
+ * pauses it and V resumes at the same slot and piece */
+void validate_begin(uint8_t slot);
+bool validate_is_active();
+bool validate_session_paused();
+void validate_print_resume_point();
+void validate_print_stored_report();
+void validate_forget_prompt();
+void validate_jump_prompt();
+void validate_resume();
+void validate_poll();
+void validate_key(char key);
 
 /* ========================================== */
 /* scan.cpp - calibration scan and slot monitor */
@@ -119,16 +151,15 @@ void scan_run_piece_calibration();
  * INVALID. Used by the "p" send test to read the board it transmits */
 bool scan_zone(uint8_t firstSlot, uint8_t endSlot, BoxBoardPieces &board, bool &sawLoopCall);
 
-/* Mode state, defined by main.cpp and read by nearly every module */
-extern TestMode test_mode;
-extern bool calibration_rails_on;
+/* Shell and rail state, defined by main.cpp and read by nearly every module */
+extern bool sensor_rail_on;
 extern bool led_menu_active;
 extern bool radio_menu_active;
 /* Set by setup() once the radio answered: the send test and the stream
  * report a dead radio rather than a silent car */
 extern bool radio_ok;
 
-/* health.cpp: the periodic cycle run by the "s" key */
+/* health.cpp: the connectivity cycle run by the "h" key */
 void health_run_cycle();
 
 /* power.cpp: deep sleep (STOP) test driven by the "b" shell key */
@@ -176,10 +207,13 @@ void radio_run_menu_key(char key);
 /* ========================================== */
 /* shell.cpp - usb key dispatch, echo and help */
 /* ========================================== */
-void shell_enter_mode(TestMode mode);
 void shell_print_usb_help();
 /* Prompt of the context that will consume the next key */
 void shell_print_prompt();
+/* Slot prompt on the USB port: returns 1..slots, or 0 on cancel/timeout */
+uint8_t shell_ask_slot(const char *action);
+/* Yes/no prompt on the USB port: true on y/Y, false on n/N or timeout */
+bool shell_ask_yes_no(const char *question);
 
 /* ========================================== */
 /* ads.cpp - I2C bus layer, ADS1115 reads, recovery and probe history */
@@ -192,7 +226,6 @@ extern uint32_t calibration_scan_counter;
 
 void ads_probe_i2c_devices();
 void ads_report_probe_changes();
-void ads_reset_calibration_stats();
 void ads_update_calibration_stats(uint8_t slotIndex, int16_t raw);
 bool ads_is_i2c3_entry(const AdsTestEntry *entry);
 void ads_recover_i2c3_bus();
@@ -219,9 +252,8 @@ constexpr uint16_t APA_PIXEL_COUNT = APA_LED_COUNT;
  * rail is up and settled (the APA106 ignores frames while unpowered) */
 void leds_begin();
 void leds_blackout();
-void leds_set_one(uint8_t led, uint8_t r, uint8_t g, uint8_t b);
-void leds_set_two(uint8_t ledA, uint8_t rA, uint8_t gA, uint8_t bA, uint8_t ledB, uint8_t rB,
-                  uint8_t gB, uint8_t bB);
+void leds_set_one(uint8_t led, LedColor color);
+void leds_set_two(uint8_t ledA, LedColor colorA, uint8_t ledB, LedColor colorB);
 void leds_run_walk_test();
 void leds_run_scan_animation_test();
 void leds_run_success_animation_test();

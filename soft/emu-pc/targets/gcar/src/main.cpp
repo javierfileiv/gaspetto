@@ -1,4 +1,5 @@
 #include "Arduino.h"
+#include "CarSleep.h"
 #include "Context.h"
 #include "EventQueue.h"
 #include "Events.h"
@@ -19,6 +20,7 @@
 #include "WireVersion.h"
 #include "config_radio.h"
 #include "dfu_bootloader.h"
+#include "pin_definitions.h"
 
 #include <cstdint>
 
@@ -29,21 +31,24 @@ extern Event getEmulatedEvent(void);
 
 RF24 radio(NRF24_CE, NRF24_CSN);
 EventQueue eventQueue;
+PriorityEventQueue priorityEventQueue;
 IdleState idleState;
 ProcessingState processingState;
 IMUOrientation imu;
 MotorControl motorControl(MOTOR_LEFT_BWD, MOTOR_LEFT_FWD, MOTOR_RIGHT_FWD, MOTOR_RIGHT_BWD);
 MovementController carMovementController(motorControl, imu);
-RadioController radioControllerCar(radio, &eventQueue, gbox_pipe_name, gcar_pipe_name);
+RadioController radioControllerCar(radio, &eventQueue, gbox_pipe_name, gcar_pipe_name,
+                                   &priorityEventQueue);
 OtaReceiver otaReceiver(radioControllerCar);
 
 TimeredEventQueue timeredEventQueue;
 
 Context context = {
     &eventQueue, &carMovementController, &radioControllerCar, &timeredEventQueue,
-    &idleState,  &processingState,       MOTOR_FREQ,
+    &idleState,  &processingState,       MOTOR_FREQ,          &priorityEventQueue,
 };
 GCar gcar(context);
+CarSleep carSleep(radioControllerCar, otaReceiver, gcar);
 
 /* The radio hands every OTA packet to the receiver; a plain function keeps the
  * radio controller free of any knowledge of flash or of the car */
@@ -97,6 +102,20 @@ void onProgramDone()
     LOGLN(F("ProgramDone never acknowledged"));
 }
 
+/* The box's `state` command asks for this snapshot: unlike periodic telemetry
+ * it is answered on demand and carries the FSM and queue state as well */
+void buildCarStatus(CarStatusPacket &packet)
+{
+    const TelemetryPacket telemetry = carMovementController.buildTelemetryPacket();
+
+    packet.state = static_cast<uint8_t>(gcar.getCurrentStateId());
+    packet.movement = telemetry.state;
+    packet.speed = telemetry.speed;
+    packet.trim = telemetry.trim;
+    packet.mainQueue = static_cast<uint8_t>(eventQueue.GetSize());
+    packet.priorityQueue = static_cast<uint8_t>(priorityEventQueue.GetSize());
+}
+
 void ISR(void)
 {
 #ifndef ARDUINO
@@ -122,6 +141,8 @@ void enter_low_power_mode()
 void setup()
 {
     Serial.begin(115200);
+    pinMode(PIN_LED, OUTPUT);
+    digitalWrite(PIN_LED, HIGH); /* BlackPill LED is active-low: dark until an OTA pulse */
 #ifdef GASPETTO_LOG_OVER_NRF24
     /* Logs ride the normal channel, tagged: the destination and the
      * restore address are both the writing pipe (_box_), so the pipe
@@ -144,6 +165,7 @@ void setup()
     gcar.setProgramDoneCallback(onProgramDone);
     radioControllerCar.setOtaHandler(onOtaPacket);
     radioControllerCar.setLogPeerPrefix("[BOX] ");
+    radioControllerCar.setStatusProvider(buildCarStatus);
     LOGLN(F("GCar init begin"));
     gcar.init(StateId::IDLE);
 
@@ -177,7 +199,9 @@ void setup()
 void loop()
 {
     gcar.work();
+    otaReceiver.service();
     /* One queued log fragment per pass: the diagnostic stream is spread out
      * so the acknowledged traffic keeps the channel */
     Log::service();
+    carSleep.service();
 }

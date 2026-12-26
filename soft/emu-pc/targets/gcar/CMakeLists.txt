@@ -16,7 +16,7 @@ target_link_libraries(
                     gcar_itf shared_types
 )
 
-add_executable(gcar src/main.cpp)
+add_executable(gcar src/main.cpp src/CarSleep.cpp)
 target_link_libraries(
   gcar PRIVATE gcar_impl movement_controller_impl arduino_framework_impl radio_controller_impl
                gcar_itf shared_types

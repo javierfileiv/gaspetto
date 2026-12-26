@@ -7,49 +7,35 @@
 
 #ifdef TEST_ADS1115
 
+static void shell_print_version();
+
 /* The key list, shown on demand by '?'. Short and grouped: the boot only
  * prints a hint and the prompt, so the console stays readable */
 void shell_print_usb_help()
 {
-    /* Only the keys that mean something here: a health-mode list that offers
-     * the slot monitors is what made the old shell feel ambiguous */
-    if (test_mode == TestMode::Health)
-    {
-        Serial.println("   health mode");
-        Serial.println("   h rerun cycle | c calibration | s health cycle");
-        Serial.println("   e stream | r ping | l leds | t radio | v version");
-        Serial.println("   b deep sleep | d/D DFU bootloader | R reset | ? help");
-    }
-    else
-    {
-        Serial.println("   calibration mode");
-        Serial.println("   c scan | s scan | h health");
-        Serial.println("   m live monitor | f frozen | T tune");
-        Serial.println("   p send the board | e stream | r ping | l leds | t radio");
-        Serial.println("   v version | b deep sleep | d/D DFU bootloader | R reset | ? help");
-    }
+    shell_print_version();
+    Serial.println("   hw-test applications");
+    Serial.println("   h health cycle | s scan | m live monitor | f frozen monitor");
+    Serial.println("   T tune | V validate | i summary | F forget | j jump");
+    Serial.println("   p send | e stream | r ping | l leds | t radio");
+    Serial.println("   b deep sleep | v version | d/D DFU bootloader | R reset | ? help");
 }
 
 /* The prompt says which context consumes the next key, so a key that changes
  * meaning inside a menu is never a surprise */
 void shell_print_prompt()
 {
-    const char *mode = (test_mode == TestMode::Health) ? "health" : "calibration";
-
     if (led_menu_active)
     {
-        Serial.print(mode);
-        Serial.print("/leds> ");
+        Serial.print("hw-test/leds> ");
     }
     else if (radio_menu_active)
     {
-        Serial.print(mode);
-        Serial.print("/radio> ");
+        Serial.print("hw-test/radio> ");
     }
     else
     {
-        Serial.print(mode);
-        Serial.print("> ");
+        Serial.print("hw-test> ");
     }
 }
 
@@ -74,7 +60,7 @@ void shell_delay_with_usb(uint32_t totalMs)
  * the build that is really there, not the one in the editor */
 static void shell_print_version()
 {
-    Serial.print("   hw-test build ");
+    Serial.print("   hw-test firmware build ");
     Serial.print(FW_VERSION);
     Serial.print(" (");
     Serial.print(FW_BUILD);
@@ -85,7 +71,7 @@ static void shell_print_version()
 /* Ask for a slot on its own line. One rule instead of a digit prefix: the
  * command key comes first and the number follows, so there is no syntax to
  * remember and no stale digits to clear */
-static uint8_t shell_ask_slot(const char *action)
+uint8_t shell_ask_slot(const char *action)
 {
     constexpr uint32_t ENTRY_TIMEOUT_MS = 10000;
 
@@ -150,43 +136,45 @@ static uint8_t shell_ask_slot(const char *action)
     return static_cast<uint8_t>(value);
 }
 
-/* Mode switch for the h/c keys: both rails down, the calibration stats
- * cleared on entry, and the sensor rail handed back to the per-read lease */
-void shell_enter_mode(TestMode mode)
+/* Yes/no answer for the session prompts: only a visible key decides, so a
+ * stray newline from the command that opened the prompt cannot resume a
+ * session by accident */
+bool shell_ask_yes_no(const char *question)
 {
-    if (test_mode == mode)
+    constexpr uint32_t ENTRY_TIMEOUT_MS = 10000;
+
+    const uint32_t started = millis();
+    Serial.print("   ");
+    Serial.print(question);
+    Serial.print(" (y/n) ? ");
+
+    while (millis() - started < ENTRY_TIMEOUT_MS)
     {
-        /* Run it now, not through the loop: the prompt is printed when this
-         * returns, so a deferred run would print its output after the prompt */
-        Serial.println("   test already active, running it");
-        if (mode == TestMode::Calibration)
+        if (Serial.available() <= 0)
         {
-            scan_run_piece_calibration();
+            delay(1);
+            continue;
         }
-        else
+
+        const int incoming = Serial.read();
+        if (incoming == 'y' || incoming == 'Y')
         {
-            health_run_cycle();
+            Serial.println("y");
+            return true;
         }
-        return;
+        if (incoming == 'n' || incoming == 'N')
+        {
+            Serial.println("n");
+            return false;
+        }
+        if (incoming == '\r' || incoming == '\n' || incoming == ' ')
+        {
+            continue;
+        }
     }
 
-    test_mode = mode;
-    digitalWrite(PIN_MOSFET_3V3_SENSORS, HIGH);
-    digitalWrite(PIN_MOSFET_5V_LEDS, HIGH);
-    if (test_mode == TestMode::Calibration)
-    {
-        ads_reset_calibration_stats();
-        /* The sensor rail goes up per reading now, so entering the mode only
-         * takes it down: holding it up for the whole session is what warmed
-         * the board and shifted every reading by ~370 counts */
-        calibration_rails_on = false;
-        Serial.println("   mode: calibration ('s' scan, 'm' monitor)");
-    }
-    else
-    {
-        calibration_rails_on = false;
-        Serial.println("   mode: health");
-    }
+    Serial.println(" no answer");
+    return false;
 }
 
 /* Terminal-style echo of typed keys: serial monitors do not echo locally,
@@ -219,6 +207,18 @@ void shell_handle_usb_commands()
         const int incoming = Serial.read();
 
         shell_echo_typed_key(incoming);
+
+        /* The validation walk runs from the polling loop and owns the keys
+         * while it runs: q pauses the session, the other keys fix a piece */
+        if (validate_is_active())
+        {
+            if (incoming != '\n' && incoming != '\r')
+            {
+                Serial.println();
+                validate_key(static_cast<char>(incoming));
+            }
+            continue;
+        }
 
         /* The tune mode runs from the polling loop; any key stops it, so a
          * sensor that shifted the idle more than the guard allows cannot
@@ -338,20 +338,10 @@ void shell_handle_usb_commands()
         switch (incoming)
         {
         case 'h':
-            shell_enter_mode(TestMode::Health);
-            break;
-        case 'c':
-            shell_enter_mode(TestMode::Calibration);
+            health_run_cycle();
             break;
         case 's':
-            if (test_mode == TestMode::Calibration)
-            {
-                scan_run_piece_calibration();
-            }
-            else
-            {
-                health_run_cycle();
-            }
+            scan_run_piece_calibration();
             break;
         case '?':
             shell_print_usb_help();
@@ -378,11 +368,6 @@ void shell_handle_usb_commands()
             radio_run_car_stream_test();
             break;
         case 'm': {
-            if (test_mode != TestMode::Calibration)
-            {
-                Serial.println("   slot monitors work in calibration mode ('c')");
-                break;
-            }
             const uint8_t slot = shell_ask_slot("live monitor");
             if (slot != 0)
             {
@@ -391,11 +376,6 @@ void shell_handle_usb_commands()
             break;
         }
         case 'f': {
-            if (test_mode != TestMode::Calibration)
-            {
-                Serial.println("   slot monitors work in calibration mode ('c')");
-                break;
-            }
             const uint8_t slot = shell_ask_slot("frozen monitor");
             if (slot != 0)
             {
@@ -403,17 +383,64 @@ void shell_handle_usb_commands()
             }
             break;
         }
-        /* Empirical fine tuning: walk the real pieces and generate the row */
+        /* Empirical fine tuning: walk the real pieces and generate the row.
+         * A walk interrupted by a reset is offered back from the flash copy */
         case 'T': {
-            if (test_mode != TestMode::Calibration)
+            if (tune_session_paused())
             {
-                Serial.println("   the tune mode works in calibration mode ('c')");
-                break;
+                Serial.print("   paused at ");
+                tune_print_resume_point();
+                Serial.println();
+                if (shell_ask_yes_no("resume this tune"))
+                {
+                    tune_resume();
+                    break;
+                }
             }
             const uint8_t slot = shell_ask_slot("tune");
             if (slot != 0)
             {
                 tune_begin(static_cast<uint8_t>(slot - 1));
+            }
+            break;
+        }
+        /* Read-only summary of the flash record: nothing is resumed and no
+         * piece is measured, so the stored state can be inspected without a
+         * decision. This is the key to use after a reset, before V */
+        case 'i':
+            validate_print_stored_report();
+            break;
+        /* Forget stored validation: one slot or the whole campaign. The same
+         * prompt also works from inside a session, on the F key */
+        case 'F':
+            validate_forget_prompt();
+            break;
+        /* Continue the campaign at another slot without dropping the slots
+         * already validated. From the shell it also restarts a paused one */
+        case 'j':
+            validate_jump_prompt();
+            break;
+        /* Validation walk: check every piece family against the compiled
+         * rows, with a pause that keeps the session in RAM. V after a pause
+         * offers the exact spot back instead of asking the slot again */
+        case 'V': {
+            if (validate_session_paused())
+            {
+                Serial.print("   paused at ");
+                validate_print_resume_point();
+                Serial.println();
+                if (shell_ask_yes_no("resume this session"))
+                {
+                    validate_resume();
+                    break;
+                }
+                Serial.println(
+                    "   starting at another slot keeps the finished ones; F forgets them");
+            }
+            const uint8_t slot = shell_ask_slot("validate");
+            if (slot != 0)
+            {
+                validate_begin(static_cast<uint8_t>(slot - 1));
             }
             break;
         }
@@ -423,6 +450,10 @@ void shell_handle_usb_commands()
         case 'd':
         case 'D':
             Serial.println("   DFU: reflash or power-cycle to exit");
+            leds_blackout();
+            digitalWrite(PIN_MOSFET_5V_LEDS, HIGH);
+            digitalWrite(PIN_MOSFET_3V3_SENSORS, HIGH);
+            sensor_rail_on = false;
             enterDfuBootloader();
             break;
         case 'R':

@@ -86,6 +86,30 @@ TEST_F(RealIMUOrientationTest, CalibrateAndUpdateProduceFiniteAngles)
     EXPECT_TRUE(std::isfinite(imu.roll()));
     EXPECT_TRUE(std::isfinite(imu.pitch()));
     EXPECT_TRUE(std::isfinite(imu.yaw()));
+    EXPECT_GT(imu.accelMagnitude(), 0.0f);
+    EXPECT_GT(imu.sampleDtSeconds(), 0.0f);
+}
+
+TEST_F(RealIMUOrientationTest, ZeroReadingsTriggerMpuReinitialization)
+{
+    const std::string csvPath = writeImuCsv("imu_cov_zero.csv", "0.0,0.0,0.0,0.0,0.0,0.0,25.0\n");
+    ON_CALL(mockArduino, millis()).WillByDefault(testing::Return(2000));
+
+    setenv("IMU_CSV", csvPath.c_str(), 1);
+    setenv("IMU_LOOP", "1", 1);
+
+    IMUOrientation imu;
+    ASSERT_TRUE(imu.begin());
+
+    testing::internal::CaptureStdout();
+    for (int i = 0; i < 12; ++i) {
+        nowMicros += 2400;
+        imu.update();
+    }
+    const std::string out = testing::internal::GetCapturedStdout();
+
+    EXPECT_NE(out.find("IMU zero readings, reinitializing"), std::string::npos);
+    EXPECT_NE(out.find("IMU reinitialized"), std::string::npos);
 }
 
 TEST_F(RealIMUOrientationTest, CalibratePrintPathAndNegativeYawClampAreCovered)

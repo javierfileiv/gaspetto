@@ -93,3 +93,21 @@ TEST_F(DfuRequestTest, InterruptsAMovement)
 
     EXPECT_EQ(gDfuCalls, 1);
 }
+
+TEST_F(DfuRequestTest, JumpsAheadOfQueuedMovements)
+{
+    uint8_t packet[sizeof(CommandPacket)] = {};
+
+    ASSERT_EQ(gaspettoCar.postEvent(forwardEvent), 0);
+    ASSERT_EQ(gaspettoCar.postEvent(leftEvent), 0);
+    fillDfuPacket(packet);
+    radio_receive_raw(packet, sizeof(packet));
+
+    set_exit_low_power_mode();
+    expect_update_movement();
+    expect_stop_both_motors();
+    gaspettoCar.work();
+
+    EXPECT_EQ(gDfuCalls, 1);
+    EXPECT_TRUE(gaspettoCar.hasPendingEvents());
+}

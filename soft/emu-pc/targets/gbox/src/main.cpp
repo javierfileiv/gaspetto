@@ -5,6 +5,7 @@
 #include "GBox.h"
 #include "IdleState.h"
 #include "Log.h"
+#include "PieceProgram.h"
 #include "ProcessingState.h"
 #include "RF24.h"
 #include "RadioController.h"
@@ -30,7 +31,10 @@
 extern Event getEmulatedEvent(void);
 #endif
 
-RF24 radio(NRF24_CE, NRF24_CSN);
+/* 1 MHz, not the library's 10 MHz default: the 32-byte FIFO bursts became
+ * unreliable once the cover and its wiring were mounted, and the bench already
+ * runs its nRF24 at this speed for the same reason */
+RF24 radio(NRF24_CE, NRF24_CSN, 1000000UL);
 
 /* Counted in the button interrupt and printed by the loop: Serial is far too
  * slow and blocking to be called from an ISR, but the count still says
@@ -105,11 +109,11 @@ void otaLedTick(uint32_t received, uint32_t total)
 
     const bool pulse = ((now / 250U) % 2U) == 0U;
 
-    led_strip_fill(0, 0, 0);
+    led_strip_fill(LedColors::OFF);
 
     if (total == 0) {
         /* Header not parsed yet: one pulsing pixel says the relay is alive */
-        led_strip_set(2, 0, 0, pulse ? 140 : 30);
+        led_strip_set(2, pulse ? LedColors::BLUE_BRIGHT : LedColors::BLUE_DIM);
         led_strip_show();
         return;
     }
@@ -120,11 +124,12 @@ void otaLedTick(uint32_t received, uint32_t total)
     }
 
     for (uint32_t i = 0; i < filled; ++i) {
-        led_strip_set(static_cast<uint16_t>(LED_STRIP_COUNT - 1U - i), 0, 0, 120);
+        led_strip_set(static_cast<uint16_t>(LED_STRIP_COUNT - 1U - i), LedColors::BLUE);
     }
 
     if (filled < LED_STRIP_COUNT) {
-        led_strip_set(static_cast<uint16_t>(LED_STRIP_COUNT - 1U - filled), 0, 0, pulse ? 180 : 40);
+        led_strip_set(static_cast<uint16_t>(LED_STRIP_COUNT - 1U - filled),
+                      pulse ? LedColors::BLUE_BRIGHT : LedColors::BLUE_DIM);
     }
 
     led_strip_show();
@@ -147,8 +152,126 @@ void runOtaRelay()
 
     LOGLN(accepted ? "OTA relay: image accepted, the car restarts." :
                      "OTA relay: image not accepted.");
-    led_strip_fill(0, 0, 0);
+    led_strip_fill(LedColors::OFF);
     led_strip_show();
+}
+
+bool sendManualCommand(CommandId command)
+{
+    if (!gbox.waitCarAwake()) {
+        LOG(F("FAILED to send (car did not answer the wake ping): "));
+        LOGLN(commandIdToString(command));
+        return false;
+    }
+
+    CommandPacket packet = {};
+
+    packet.count = 1;
+    packet.commands[0] = static_cast<uint8_t>(command);
+
+    const bool sent = radioController.sendBuffer(&packet, sizeof(packet));
+
+    LOG(sent ? "Sent command: " : "FAILED to send: ");
+    LOGLN(commandIdToString(command));
+    return sent;
+}
+
+void addManualProgramCommand(ProgramPacket &program, CommandId command)
+{
+    if (program.mainCount >= BOX_MAIN_SLOTS) {
+        LOGLN("Program is full (12 main pieces)!");
+        return;
+    }
+
+    program.main[program.mainCount++] = static_cast<uint8_t>(command);
+    LOG(F("Added to program: "));
+    LOG(commandIdToString(command));
+    LOG(F(" (count: "));
+    LOG(static_cast<int>(program.mainCount));
+    LOGLN(")");
+}
+
+void sendManualProgram(ProgramPacket &program)
+{
+    if (program.mainCount == 0) {
+        LOGLN("Program is empty!");
+        return;
+    }
+
+    if (!gbox.waitCarAwake()) {
+        LOGLN("FAILED to send program (car did not answer the wake ping)");
+        return;
+    }
+
+    program.tag = static_cast<uint8_t>(PacketTag::Program);
+    const bool sent = radioController.sendBuffer(&program, sizeof(program));
+
+    LOG(sent ? "Sent program with " : "FAILED to send program with ");
+    LOG(static_cast<int>(program.mainCount));
+    LOGLN(" main piece(s)");
+    program = {};
+}
+
+void handleKeyboardModeChar(char key, bool &keyMode, ProgramPacket &program)
+{
+    switch (key) {
+    case 'q':
+    case '\x03':
+        keyMode = false;
+        program = {};
+        LOGLN("Keyboard mode off, back to the USB shell");
+        break;
+    case '?':
+        printFirmwareVersion();
+        LOGLN("Keyboard mode: w/s/a/d/x single, W/S/A/D/X add, * send, - clear, q exit");
+        break;
+    case 'h':
+        LOGLN("Keyboard mode: w/s/a/d/x single, W/S/A/D/X add, * send, - clear, q exit");
+        break;
+    case 'w':
+        sendManualCommand(CommandId::MOTOR_FORWARD);
+        break;
+    case 's':
+        sendManualCommand(CommandId::MOTOR_BACKWARD);
+        break;
+    case 'a':
+        sendManualCommand(CommandId::MOTOR_TURN_LEFT);
+        break;
+    case 'd':
+        sendManualCommand(CommandId::MOTOR_TURN_RIGHT);
+        break;
+    case 'x':
+        sendManualCommand(CommandId::MOTOR_STOP);
+        break;
+    case 'W':
+        addManualProgramCommand(program, CommandId::MOTOR_FORWARD);
+        break;
+    case 'S':
+        addManualProgramCommand(program, CommandId::MOTOR_BACKWARD);
+        break;
+    case 'A':
+        addManualProgramCommand(program, CommandId::MOTOR_TURN_LEFT);
+        break;
+    case 'D':
+        addManualProgramCommand(program, CommandId::MOTOR_TURN_RIGHT);
+        break;
+    case 'X':
+        addManualProgramCommand(program, CommandId::MOTOR_STOP);
+        break;
+    case '*':
+        sendManualProgram(program);
+        break;
+    case '-':
+        program = {};
+        LOGLN("Program cleared");
+        break;
+    default:
+        if (key > ' ' && key <= '~') {
+            LOG(F("Unknown key: "));
+            LOGLN(key);
+        }
+        break;
+    }
 }
 
 void handleUsbMaintenanceCommands()
@@ -156,17 +279,30 @@ void handleUsbMaintenanceCommands()
     static char commandBuffer[kUsbCommandBufferSize] = {};
     static std::size_t commandLength = 0;
     static bool lastWasCarriageReturn = false;
+    static bool keyMode = false;
+    static ProgramPacket keyProgram = {};
 
     while (Serial.available() > 0) {
         const int rawValue = Serial.read();
         if (rawValue < 0) {
             break;
         }
+        gbox.noteActivity(millis());
 
         /* The OTA script opens with a raw 0x01: hand the port to the relay
-         * before line parsing, and let it read the header and the image */
-        if (rawValue == static_cast<int>(kOtaStart) && commandLength == 0) {
+         * before line parsing, even when keyboard mode owns the keys */
+        if (rawValue == static_cast<int>(kOtaStart) && (keyMode || commandLength == 0)) {
+            if (keyMode) {
+                keyMode = false;
+                keyProgram = {};
+                LOGLN("Keyboard mode off, starting the OTA relay");
+            }
             runOtaRelay();
+            continue;
+        }
+
+        if (keyMode) {
+            handleKeyboardModeChar(static_cast<char>(rawValue), keyMode, keyProgram);
             continue;
         }
 
@@ -199,6 +335,7 @@ void handleUsbMaintenanceCommands()
                 if (commandEqualsIgnoreCase(command, "dfu") ||
                     commandEqualsIgnoreCase(command, "d")) {
                     LOGLN("Entering STM32 DFU bootloader...");
+                    gbox.prepareForDfu();
                     enterDfuBootloader();
                 } else if (commandEqualsIgnoreCase(command, "ver") ||
                            commandEqualsIgnoreCase(command, "version") ||
@@ -216,6 +353,18 @@ void handleUsbMaintenanceCommands()
 
                     LOGLN(sent ? "car version request ACKed, the answer follows" :
                                  "car version request FAILED (no ACK)");
+                } else if (commandEqualsIgnoreCase(command, "state") ||
+                           commandEqualsIgnoreCase(command, "status") ||
+                           commandEqualsIgnoreCase(command, "s")) {
+                    gbox.printState();
+                    gbox.printCarState();
+                } else if (commandEqualsIgnoreCase(command, "keys") ||
+                           commandEqualsIgnoreCase(command, "key") ||
+                           commandEqualsIgnoreCase(command, "k")) {
+                    keyMode = true;
+                    keyProgram = {};
+                    LOGLN("Keyboard mode: w/s/a/d/x single commands, W/S/A/D/X add to program,");
+                    LOGLN("* send program, - clear program, q exit");
                 } else if (commandEqualsIgnoreCase(command, "idle") ||
                            commandEqualsIgnoreCase(command, "i")) {
                     /* Toggle, because the shell must stay reachable while the
@@ -245,8 +394,9 @@ void handleUsbMaintenanceCommands()
                 } else if (commandEqualsIgnoreCase(command, "help") ||
                            commandEqualsIgnoreCase(command, "h") ||
                            commandEqualsIgnoreCase(command, "?")) {
+                    printFirmwareVersion();
                     LOGLN("USB commands: dfu (d), reset (r), help (h, ?), ver (v), car (c), "
-                          "idle (i), irq (q)");
+                          "state (s), keys (k), idle (i), irq (q)");
                     LOGLN("OTA: send a 0x01 byte then the image, the port becomes the relay");
                 } else {
                     LOG("Unknown USB command: ");
@@ -345,7 +495,8 @@ void setup()
         delay(10);
     }
     LOGLN("GBox BlackPill boot");
-    LOGLN("USB commands: dfu (d), reset (r), help (h, ?), ver (v), car (c), idle (i)");
+    LOGLN("USB commands: dfu (d), reset (r), help (h, ?), ver (v), car (c), state (s), "
+          "keys (k), idle (i)");
 #else
     LOGLN("Gaspetto Box Initialized");
     LOGLN("Starting up...");

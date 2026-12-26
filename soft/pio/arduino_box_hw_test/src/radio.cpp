@@ -209,7 +209,7 @@ void radio_run_ping()
 
     if (!radio_ok)
     {
-        Serial.println("[ping] radio is not up: re-probe with 's' in health mode");
+        Serial.println("[ping] radio is not up: run the health cycle with 'h'");
         return;
     }
 
@@ -293,12 +293,7 @@ void radio_run_send_pieces_test()
 
     if (!radio_ok)
     {
-        Serial.println("[send] radio is not up: re-probe with 's' in health mode");
-        return;
-    }
-    if (test_mode != TestMode::Calibration)
-    {
-        Serial.println("[send] calibration mode required ('c' to switch)");
+        Serial.println("[send] radio is not up: run the health cycle with 'h'");
         return;
     }
 
@@ -486,7 +481,7 @@ void radio_run_menu_key(char key)
 
         if (!radio_ok)
         {
-            Serial.println("[radio] radio is not up: re-probe with 's' in health mode");
+            Serial.println("[radio] radio is not up: run the health cycle with 'h'");
             break;
         }
 
@@ -528,7 +523,7 @@ void radio_run_car_stream_test()
      * reporting FAILED all along */
     if (!radio_ok)
     {
-        Serial.println("\n[stream] radio is not up: re-probe with 's' in health mode");
+        Serial.println("\n[stream] radio is not up: run the health cycle with 'h'");
         return;
     }
 

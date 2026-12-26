@@ -2,8 +2,8 @@
 
 #include <Arduino.h>
 
-#define PIN_MOSFET_5V_LEDS PB14
-#define PIN_MOSFET_3V3_SENSORS PB15
+#define PIN_MOSFET_5V_LEDS PB1
+#define PIN_MOSFET_3V3_SENSORS PB0
 #define PIN_LED_DATA PB8
 #define PIN_LED PC13
 

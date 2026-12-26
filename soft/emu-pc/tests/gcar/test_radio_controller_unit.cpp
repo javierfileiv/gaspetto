@@ -3,6 +3,7 @@
 #include "FirmwareVersion.h"
 #include "RadioController.h"
 #include "RadioProtocol.h"
+#include "States.h"
 #include "config_radio.h"
 #include "mock_Arduino.h"
 #include "mock_RF24.h"
@@ -63,6 +64,16 @@ protected:
         ASSERT_TRUE(appQueue.IsFull());
     }
 };
+
+void fillTestStatus(CarStatusPacket &packet)
+{
+    packet.state = 1;
+    packet.movement = 4;
+    packet.speed = 34;
+    packet.trim = -5;
+    packet.mainQueue = 2;
+    packet.priorityQueue = 1;
+}
 }
 
 TEST_F(RadioControllerUnitTest, IrqTestEventIsReportedAndNeverQueued)
@@ -275,6 +286,86 @@ TEST_F(RadioControllerUnitTest, ProcessRadioReportsAVersionAnswer)
     EXPECT_NE(out.find(expected), std::string::npos);
 }
 
+TEST_F(RadioControllerUnitTest, StatusRequestWithoutProviderIsIgnored)
+{
+    CarStatusPacket request = {};
+    request.tag = static_cast<uint8_t>(PacketTag::StatusRequest);
+
+    EXPECT_CALL(rf, _available(_)).WillOnce(Return(true));
+    EXPECT_CALL(rf, _read(_, sizeof(CarStatusPacket)))
+            .WillOnce(Invoke([&request](void *buf, uint8_t len) {
+                ASSERT_EQ(len, sizeof(CarStatusPacket));
+                std::memcpy(buf, &request, sizeof(request));
+            }));
+    EXPECT_CALL(rf, _startWrite(_, _, _)).Times(0);
+
+    controller.processRadio();
+    EXPECT_EQ(controller.carStatusSequence(), 0U);
+}
+
+TEST_F(RadioControllerUnitTest, StatusRequestIsAnsweredByProvider)
+{
+    CarStatusPacket request = {};
+    request.tag = static_cast<uint8_t>(PacketTag::StatusRequest);
+    controller.setStatusProvider(fillTestStatus);
+
+    EXPECT_CALL(rf, _available(_)).WillOnce(Return(true));
+    EXPECT_CALL(rf, _read(_, sizeof(CarStatusPacket)))
+            .WillOnce(Invoke([&request](void *buf, uint8_t len) {
+                ASSERT_EQ(len, sizeof(CarStatusPacket));
+                std::memcpy(buf, &request, sizeof(request));
+            }));
+
+    EXPECT_CALL(rf, _stopListening());
+    EXPECT_CALL(rf, _startWrite(_, sizeof(CarStatusPacket), false))
+            .WillOnce(Invoke([](const void *buf, uint8_t len, bool) {
+                CarStatusPacket answer = {};
+                std::memcpy(&answer, buf, len);
+                EXPECT_EQ(static_cast<uint8_t>(PacketTag::Status), answer.tag);
+                EXPECT_EQ(1, answer.state);
+                EXPECT_EQ(4, answer.movement);
+                EXPECT_EQ(34, answer.speed);
+                EXPECT_EQ(-5, answer.trim);
+                EXPECT_EQ(2, answer.mainQueue);
+                EXPECT_EQ(1, answer.priorityQueue);
+                return true;
+            }));
+    EXPECT_CALL(rf, _txStandBy(_, _)).WillOnce(Return(true));
+    EXPECT_CALL(rf, _startListening());
+
+    controller.processRadio();
+}
+
+TEST_F(RadioControllerUnitTest, StatusAnswerIsStoredForTheStateCommand)
+{
+    CarStatusPacket answer = {};
+    answer.tag = static_cast<uint8_t>(PacketTag::Status);
+    answer.state = static_cast<uint8_t>(StateId::PROCESSING);
+    answer.movement = 4;
+    answer.speed = 34;
+    answer.trim = -5;
+    answer.mainQueue = 2;
+    answer.priorityQueue = 1;
+
+    EXPECT_CALL(rf, _available(_)).WillOnce(Return(true));
+    EXPECT_CALL(rf, _read(_, sizeof(CarStatusPacket)))
+            .WillOnce(Invoke([&answer](void *buf, uint8_t len) {
+                ASSERT_EQ(len, sizeof(CarStatusPacket));
+                std::memcpy(buf, &answer, sizeof(answer));
+            }));
+
+    controller.processRadio();
+
+    ASSERT_EQ(controller.carStatusSequence(), 1U);
+    EXPECT_EQ(controller.carStatus().state, static_cast<uint8_t>(StateId::PROCESSING));
+    EXPECT_EQ(controller.carStatus().movement, 4);
+    EXPECT_EQ(controller.carStatus().speed, 34);
+    EXPECT_EQ(controller.carStatus().trim, -5);
+    EXPECT_EQ(controller.carStatus().mainQueue, 2);
+    EXPECT_EQ(controller.carStatus().priorityQueue, 1);
+    EXPECT_TRUE(appQueue.IsEmpty());
+}
+
 TEST_F(RadioControllerUnitTest, QuietLeavesTheRadioSilent)
 {
     uint8_t payload[sizeof(CommandPacket)] = {};
@@ -455,6 +546,14 @@ TEST_F(RadioControllerUnitTest, InitReturnsEarlyWhenRadioBeginFails)
     EXPECT_CALL(rf, _startListening()).Times(0);
 
     controller.init();
+
+    /* A dead radio must not be polled: an all-zero SPI status reads as a
+     * permanent packet stream, and sends have nowhere to go */
+    EXPECT_CALL(rf, _available(_)).Times(0);
+    controller.processRadio();
+    uint8_t payload[sizeof(CommandPacket)] = {};
+    EXPECT_FALSE(controller.sendBuffer(payload, sizeof(payload)));
+    EXPECT_FALSE(controller.isChipConnected());
 }
 
 TEST_F(RadioControllerUnitTest, InvalidCommandPacketCountIsIgnored)
@@ -829,6 +928,40 @@ TEST_F(RadioControllerUnitTest, ProcessRadioNamesThePeerOnLogLines)
     const std::string out = testing::internal::GetCapturedStdout();
 
     EXPECT_NE(out.find("car> hi"), std::string::npos);
+}
+
+TEST_F(RadioControllerUnitTest, UrgentCommandsRouteToPriorityQueue)
+{
+    PriorityEventQueue priorityQueue;
+    RadioController prioritized(rf, &appQueue, gbox_pipe_name, gcar_pipe_name, &priorityQueue);
+
+    CommandPacket packet{};
+    packet.count = 3;
+    packet.commands[0] = static_cast<uint8_t>(CommandId::MOTOR_FORWARD);
+    packet.commands[1] = static_cast<uint8_t>(CommandId::MOTOR_STOP);
+    packet.commands[2] = static_cast<uint8_t>(CommandId::QUEUE_CLEAR);
+
+    EXPECT_CALL(rf, _available(_)).WillOnce(Return(true));
+    EXPECT_CALL(rf, _read(_, sizeof(CommandPacket)))
+            .WillOnce(Invoke([&packet](void *buf, uint8_t len) {
+                ASSERT_EQ(len, sizeof(CommandPacket));
+                std::memcpy(buf, &packet, sizeof(packet));
+            }));
+
+    prioritized.processRadio();
+
+    EXPECT_EQ(appQueue.GetSize(), 1);
+    EXPECT_EQ(priorityQueue.GetSize(), 2);
+
+    Event movement{};
+    Event first{};
+    Event second{};
+    ASSERT_TRUE(appQueue.dequeue(movement));
+    ASSERT_TRUE(priorityQueue.dequeue(first));
+    ASSERT_TRUE(priorityQueue.dequeue(second));
+    EXPECT_EQ(movement.getPayload(), CommandId::MOTOR_FORWARD);
+    EXPECT_EQ(first.getPayload(), CommandId::MOTOR_STOP);
+    EXPECT_EQ(second.getPayload(), CommandId::QUEUE_CLEAR);
 }
 
 TEST_F(RadioControllerUnitTest, ClearCommandWipesTheQueueBeforeTheStop)

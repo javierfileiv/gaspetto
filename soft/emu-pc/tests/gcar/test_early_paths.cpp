@@ -205,7 +205,9 @@ TEST_F(Fixture, PostEventRefusesWhenTheQueueIsFull)
         ASSERT_EQ(gaspettoCar.postEvent(forwardEvent), 0);
     }
 
-    EXPECT_EQ(gaspettoCar.postEvent(stopEvent), -1);
+    /* A normal movement is refused, but an urgent stop still has its own queue */
+    EXPECT_EQ(gaspettoCar.postEvent(leftEvent), -1);
+    EXPECT_EQ(gaspettoCar.postEvent(stopEvent), 0);
 }
 
 TEST_F(Fixture, ProcessingStateIgnoresASecondMotorCommand)
